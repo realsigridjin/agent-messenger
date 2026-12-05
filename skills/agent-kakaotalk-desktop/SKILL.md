@@ -1,6 +1,6 @@
 ---
 name: agent-kakaotalk-desktop
-description: Interact with KakaoTalk through the official desktop app under Wine, driven by Claude computer use - list chats, read messages, send, watch for new messages, serve an HTTP API
+description: Interact with KakaoTalk through the official desktop app under Wine, driven by Claude computer use - list chats, read messages, send, create group chats, watch for new messages, serve an HTTP API
 version: 2.43.0
 allowed-tools: Bash(agent-kakaotalk-desktop:*)
 metadata:
@@ -22,7 +22,8 @@ A CLI that operates the **official KakaoTalk Windows app** the way a person does
 
 - **One model loop per task.** Every command except `screenshot` and `doctor` takes screenshots of the **whole X display** and sends them to Anthropic. Run nothing but KakaoTalk on that display.
 - **Display.** `--display`, else `$KAKAOTALK_DESKTOP_DISPLAY`, else `:99`. Never `$DISPLAY`.
-- **Chat name.** The chat's name exactly as the chat window's title shows it, taken literally. Your own chat (나와의 채팅) is chosen with `--self`, not by a name.
+- **Chat name.** The chat's name as the chat window's title shows it, tried exactly as given first. A name nobody has is resolved: without a trailing `님`/`씨`, or to the **one** chat or friend whose name contains it (`길동님` → `홍길동`). Several matches are an `ambiguous` error listing them; nothing is picked for you. Results carry `chat` (what was used) and `requested` (what you gave). Your own chat (나와의 채팅) is chosen with `--self`, not by a name.
+- **Group chats exist only after their first message.** `chat create` creates the room by sending its first message; `--dry-run` checks the members and the new window and creates nothing.
 - **Slow.** A command that drives the app takes 30 to 90 seconds. Run one at a time: a lock file in the config directory makes concurrent commands wait, then fail with `busy`.
 - **Real account.** Sends post from a real person's account and are rate-limited (10 per hour, 40 per day, 20 seconds apart).
 
@@ -44,6 +45,10 @@ agent-kakaotalk-desktop message list "꽃집" --limit 20
 agent-kakaotalk-desktop message send "꽃집" "안녕하세요" --yes
 agent-kakaotalk-desktop message send --self "테스트" --yes
 
+# A group chat with two friends (the first message creates it; needs --yes)
+agent-kakaotalk-desktop chat create --member "길동님" --member "김민지" --dry-run
+agent-kakaotalk-desktop chat create --member "길동님" --member "김민지" --text "다들 안녕하세요" --yes
+
 # New messages as JSON lines
 agent-kakaotalk-desktop watch --interval 30
 ```
@@ -54,9 +59,10 @@ Log in once over VNC in the container, then turn on **설정 → 채팅 → 오�
 
 ### Agent Behavior (MANDATORY)
 
-- **Never send without the user's approval** of the exact chat and text. `message send` refuses without `--yes`; do not add it on your own.
+- **Never send without the user's approval** of the exact chat and text. `message send` refuses without `--yes`; do not add it on your own. The same goes for `chat create`: get approval for the members and the first message, and use `--dry-run` first when you are unsure who the names mean.
+- If a name comes back `ambiguous`, show the owner the `candidates` (or the names in the error) and ask which one; then use that exact name. If `chat` in a result differs from the name you gave, tell the owner which chat was used.
 - When a command fails, run `agent-kakaotalk-desktop doctor` and act on its output instead of retrying blindly. A missing credential shows as `ok: false` on the `anthropic credentials` check; it does not change doctor's exit code.
-- If a send exits 2 (or `/send` answers 409), Enter was pressed but no new bubble was seen. The message may be posted. Read the chat before sending again.
+- If a send or `chat create` exits 2 (or `/send` or `/group` answers 409), Enter was pressed but no new bubble was seen. The message may be posted (and the group may exist). Read the chat before sending again.
 - Do not ask the user for tokens or passwords in chat.
 
 ## Commands
@@ -66,14 +72,15 @@ Log in once over VNC in the container, then turn on **설정 → 채팅 → 오�
 - `chat list [--limit n] [--unread | --query text]`. `--query` and `--unread` can't be combined, and a blank query is an error.
 - `message list <chat> | --self [--limit n]` reads the last messages, oldest first.
 - `message send <chat> <text> | --self <text> --yes` sends one message. Exit 0 when the new bubble was seen, 2 when it could not be confirmed, 1 on an error before Enter.
+- `chat create --member <name> --member <name> [--text <text>] [--dry-run] [--yes]` creates a regular group chat with 2 to 10 friends and sends its first message. `--text` and `--yes` are required unless `--dry-run`. Exit 0 when the first message was seen or on a dry run, 2 when it could not be confirmed, 1 on an error before Enter.
 - `watch [--interval s] [--heartbeat ticks] [--chat name...] [--peek] [--once]` prints JSON lines: `unread`, `message`, `overflow`, `error`.
-- `serve [--port] [--host] [--allow-send]` serves an HTTP API for another agent. It needs `KAKAOTALK_DESKTOP_SERVE_TOKEN` (32 or more characters).
+- `serve [--port] [--host] [--allow-send]` serves an HTTP API for another agent (`POST /group` creates a group only with `--allow-send`; its dry run works without). It needs `KAKAOTALK_DESKTOP_SERVE_TOKEN` (32 or more characters).
 
 Common options: `--display`, `--model` (default `claude-haiku-5-5`, or `$KAKAOTALK_DESKTOP_MODEL`), `--max-steps` (default 20), `--verbose`, `--pretty` (not on `watch`).
 
 ## Output Format
 
-JSON by default; `--pretty` indents. Chat rows are `{name, last_message, time, unread, kind}` with `kind` one of `personal`, `group`, `channel`, `self`. Messages are `{sender, text, time}`, with `sender: "me"` for your own bubbles. A send returns `{chat, text, sent, observed, unconfirmed?}`.
+JSON by default; `--pretty` indents. Chat rows are `{name, last_message, time, unread, kind}` with `kind` one of `personal`, `group`, `channel`, `self`. Messages are `{sender, text, time}`, with `sender: "me"` for your own bubbles. `message list` returns `{chat, requested?, messages}`. A send returns `{chat, requested?, text, sent, observed, unconfirmed?}`. `chat create` returns `{chat, members, requested, dry_run, text, sent, observed, unconfirmed?}`.
 
 ## Error Handling
 
@@ -85,13 +92,15 @@ Errors are JSON with a `code` and often a `suggestion`.
 | `screenshot_failed` | the display can't be reached | Check `--display` and that Xvfb is running. |
 | `action_failed` | a UI action failed or a read-only task tried a refused action | Retry once; if it repeats, look at `screenshot`. |
 | `model_refused`, `model_error`, `step_limit` | the model declined, returned a malformed result, or ran out of steps | Retry once, or raise `--max-steps`. |
-| `task_failed` | wrong or unfocused chat, a draft already in the box, chat not found, not logged in | Check the chat name and look at the app over VNC. |
+| `task_failed` | wrong or unfocused chat, a draft already in the box, a new group window that did not check out, not logged in | Check the chat name and look at the app over VNC. |
+| `not_found` | no chat or friend has the name, even without 님/씨 or as part of a longer name | Check the name with `chat list --query`. |
+| `ambiguous` | the name could mean several chats or friends | Ask the owner which of the listed names is meant. |
 | `rate_limited` | a send cap was hit | Wait; do not retry in a loop. |
 | `ledger_unreadable` | the send ledger can't be read | Fix the file; sending stays off until then. |
 | `busy` | another process holds the desktop lock | Wait for it to finish. |
-| `confirmation_required` | `message send` without `--yes` | Get the user's approval first. |
+| `confirmation_required` | `message send` or `chat create` without `--yes` | Get the user's approval first. |
 | `invalid_option` | a bad option or argument | Fix the command. |
 
 ## References
 
-- [Common patterns](references/common-patterns.md): finding chats, unread lists, change detection, reading new messages, ack, and how a send is verified.
+- [Common patterns](references/common-patterns.md): finding chats, names with 님 or a given name, unread lists, change detection, reading new messages, ack, how a send is verified, and creating a group chat.

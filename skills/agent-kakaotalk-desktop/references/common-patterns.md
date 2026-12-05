@@ -18,6 +18,22 @@ agent-kakaotalk-desktop chat list --query "꽃집"
 
 Use the row's `name` as the `<chat>` argument afterwards. A group's member count is not part of the name.
 
+## Pattern 1b: Use the name the owner used
+
+**Use case**: the owner says "tell 길동님 ..." but the friend is saved as `홍길동`.
+
+```bash
+agent-kakaotalk-desktop message send "길동님" "내일 봬요" --yes
+```
+
+The name is tried exactly as given first, so a friend really saved as `선생님` still opens as `선생님`. If nobody has that name, the CLI searches the Chats and Friends tabs for it without a trailing `님` or `씨` (KakaoTalk's search matches parts of names) and takes, in order, the name as given, the name without the honorific, or the **one** chat or friend whose name contains it. The result says which chat it used:
+
+```json
+{ "chat": "홍길동", "requested": "길동님", "text": "내일 봬요", "sent": true, "observed": "내일 봬요" }
+```
+
+Two or more matches are an `ambiguous` error that lists them exactly as shown (`candidates` in the HTTP body); none is `not_found`. Nothing is opened in either case. Ask the owner which one is meant and use that exact name. Tell the owner when `chat` differs from what they said.
+
 ## Pattern 2: List unread chats
 
 **Use case**: see what needs attention without opening anything.
@@ -81,16 +97,43 @@ agent-kakaotalk-desktop message send --self "테스트" --yes   # the account's 
 
 The model only opens the chat, finds the message box and reads the last few bubbles. The CLI does the rest:
 
-1. The focused X window's title must be **exactly** the chat name (a chat named `독서 모임 시즌2` never matches `독서 모임`). The message box must be empty.
+1. The focused X window's title must be **exactly** the chat name, after [resolving it](#pattern-1b-use-the-name-the-owner-used) (a chat named `독서 모임 시즌2` never matches `독서 모임`). The message box must be empty.
 2. It clicks the box and pastes the text. The model then has to see that text in the box.
 3. It clicks the box again, checks the window under it, the focused window and the pointer, and presses Enter **once**. If anything is off, it stops before Enter.
-4. The model reads the chat again. The send counts as confirmed when a new bubble with the text appeared after the bubbles seen before.
+4. The model reads the chat again. The send counts as confirmed when a new bubble with the text appeared after the bubbles seen before. Its sender is not checked: the model sometimes reads your own right-side bubble as sent by the chat's name, and a new bubble with exactly your text right after Enter is yours. A reading identical to the one before Enter never confirms.
 
 The account's own chat is chosen with `--self` (or `self: true` over HTTP), never by a name. Its window is titled with the account's profile name, so the CLI reads that name in a separate task first, and refuses to send when a friend or chat has the same name, because the title could not tell them apart.
 
 Exit codes: 0 when the new bubble was seen, 2 when Enter was pressed but nothing could be confirmed (look at `unconfirmed`, and read the chat before retrying), 1 on an error before Enter. Over HTTP the same unconfirmed case is a 409 with `data.sent: false`, deliberately not a 5xx so clients don't retry on their own.
 
-## Pattern 6: Watch for new messages
+## Pattern 6: Create a group chat
+
+**Use case**: the owner wants to coordinate with two friends at once.
+
+```bash
+# Check who the names mean and that the new window checks out; nothing is created
+agent-kakaotalk-desktop chat create --member "길동님" --member "김민지" --dry-run
+
+# Create it: the first message is what creates the room on the server
+agent-kakaotalk-desktop chat create --member "길동님" --member "김민지" --text "다들 안녕하세요" --yes
+```
+
+```bash
+curl -s -X POST localhost:8787/group -H "Authorization: Bearer $TOKEN" \
+  -d '{"members":["길동님","김민지"],"text":"다들 안녕하세요"}'   # --allow-send only; add "dryRun": true to check
+```
+
+KakaoTalk creates a group room only when its first message is sent, so creating and sending are one step. Before that, nothing exists on the server, and a dry run closes the new window without typing.
+
+1. From the Chats tab's new chat button the CLI opens **일반채팅** (never 오픈채팅).
+2. In the friend picker, each member is searched and resolved like a chat name, among friends only. Every name is resolved before anyone is ticked; a name that matches no friend or several stops with `not_found` or `ambiguous`.
+3. The model ticks exactly those friends. The CLI clicks 확인 only when the ticked names match.
+4. The new window must be new and focused, its title and the model's reading must name exactly those friends, its member count must be theirs plus you, and it must have no messages. Otherwise it is closed and nothing is typed.
+5. The first message goes through the same checks as Pattern 5 and counts against the same caps.
+
+Members: 2 to 10 distinct friends (one friend is the 1:1 chat; send there instead). The result is `{chat, members, requested, dry_run, text, sent, observed, unconfirmed?}`, where `chat` is the new group's window title. A confirmed first message is stored in the server's ledger under that title. Exit 2 (or HTTP 409) means Enter was pressed but the bubble was not seen: the group may exist, so look at the chat list before trying again.
+
+## Pattern 7: Watch for new messages
 
 **Use case**: stream new messages as they arrive.
 
