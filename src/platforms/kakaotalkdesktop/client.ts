@@ -1,15 +1,18 @@
 import { z } from 'zod'
 
-import { ComputerAgent, type AgentTask } from './computer-agent'
+import type { ComputerAgent, AgentTask } from './computer-agent'
 import type { DesktopController, DesktopWindow } from './controller'
 import { toScreen } from './image'
 import { loose, samePreview } from './inbox'
 import { defaultDesktopLockPath, FileLock } from './lock'
+import { resolveName, sameChat, withoutHonorific } from './names'
 import { realSleep, SendLimiter, type ActionPacer, type Sleep } from './pacing'
 import {
   KakaoDesktopError,
   type KakaoDesktopChat,
+  type KakaoDesktopChatRead,
   type KakaoDesktopMessage,
+  type KakaoDesktopRunResult,
   type KakaoDesktopSendResult,
   type KakaoDesktopUsage,
 } from './types'
@@ -110,7 +113,8 @@ function withoutMemberCount({ members, ...chat }: z.infer<typeof chatParser>): K
 
 /**
  * The account's own chat (나와의 채팅), whose window title is the user's profile name. It is a value
- * of its own, so no chat name selects it: a string is always a chat name, taken literally.
+ * of its own, so no chat name selects it: a string is always a chat or friend name, tried
+ * literally first (see `openChat` for names that are not found as written).
  */
 export interface SelfChat {
   readonly self: true
@@ -119,11 +123,17 @@ export const SELF_CHAT: SelfChat = { self: true }
 export type ChatTarget = string | SelfChat
 
 const label = (chat: ChatTarget) => (typeof chat === 'string' ? chat : '나와의 채팅')
+const requestedOf = (chat: ChatTarget) => (typeof chat === 'string' ? { requested: chat } : {})
+
+const foundSchema = {
+  type: 'boolean',
+  description: 'false only when no chat or friend has exactly the requested name and nothing was opened.',
+}
 
 function openStep(chat: ChatTarget): string {
   return typeof chat !== 'string'
     ? `Open your own chat, "나와의 채팅". First close every chat window that is already open (X at its top right), so only the main window is left. Then in the Friends tab click your own profile at the top of the list (the first row, above all friends) and click the "나와의 채팅" button in the profile card. The self chat window's title is your own profile name, exactly as it is written in that first row. Set is_self_chat to true only if the window that opened after your click has that title and came from the "나와의 채팅" button.`
-    : `Open the chat named "${chat}" (use the search field if it is not visible in the Chats tab; double-click the row to open it). If the Chats tab has no chat with exactly that name, it is a friend you have no 1:1 chat with yet: open it from the Friends tab instead (click the magnifier icon, not the person icon with a plus, type the name, and double-click the friend whose name is exactly "${chat}"). Set is_self_chat to true if the window that opened is your own chat (나와의 채팅, a chat with only you in it), otherwise false.`
+    : `Open the chat named "${chat}" (use the search field if it is not visible in the Chats tab; double-click the row to open it). If the Chats tab has no chat with exactly that name, it is a friend you have no 1:1 chat with yet: open it from the Friends tab instead (click the magnifier icon, not the person icon with a plus, type the name, and double-click the friend whose name is exactly "${chat}"). A name that only contains "${chat}", or that "${chat}" only contains, is a different chat or friend. If neither tab has a chat or friend named exactly "${chat}", open nothing, clear the search field with its X, and finish with found set to false and empty values for the rest. Otherwise set found to true. Set is_self_chat to true if the window that opened is your own chat (나와의 채팅, a chat with only you in it), otherwise false.`
 }
 
 /**
@@ -140,15 +150,6 @@ function isRequestedChat(
   return typeof chat !== 'string'
     ? seen.is_self_chat && sameChat(seen.chat_title, windowTitle)
     : !seen.is_self_chat && sameChat(chat, windowTitle)
-}
-
-/**
- * Exact match after Unicode and whitespace normalization: `Design` never matches
- * `Design Archive`, `a b` never matches `ab`, and an empty name matches nothing.
- */
-export function sameChat(target: string, seen: string): boolean {
-  const norm = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim()
-  return norm(target) !== '' && norm(target) === norm(seen)
 }
 
 function sameWindow(a: DesktopWindow, b: DesktopWindow): boolean {
@@ -228,30 +229,82 @@ export class KakaoTalkDesktopClient {
     return result.chats.map(withoutMemberCount)
   }
 
+  /**
+   * Runs the task that opens `chat`. A name that no chat or friend has exactly ("길동님" for a
+   * friend saved as "홍길동") is resolved from the names a search shows (resolveName), and the
+   * task runs again for the name it resolved to, which the window title is then checked against.
+   */
+  private async openChat<T extends { found: boolean }>(
+    chat: ChatTarget,
+    task: (target: ChatTarget) => AgentTask<T>,
+  ): Promise<KakaoDesktopRunResult<T> & { target: ChatTarget }> {
+    const first = await this.run(task(chat))
+    if (first.result.found) return { ...first, target: chat }
+    if (typeof chat !== 'string') {
+      throw new KakaoDesktopError('Your own chat (나와의 채팅) could not be opened.', 'task_failed')
+    }
+    const query = withoutHonorific(chat)
+    const resolved = resolveName(chat, query === '' ? [] : await this.searchNames(query), 'chat or friend')
+    const again = await this.run(task(resolved))
+    if (!again.result.found) {
+      throw new KakaoDesktopError(`The chat or friend "${resolved}" could not be opened.`, 'not_found')
+    }
+    return { ...again, target: resolved }
+  }
+
+  /** Names of the chats and friends KakaoTalk's search shows for `query` (it matches parts of names). */
+  private async searchNames(query: string): Promise<string[]> {
+    const { result } = await this.run({
+      instruction: `In the main KakaoTalk window, close any open chat windows with their X button. Click the chat icon in the left rail and select 채팅 at the top of the list (not 오픈채팅). Click the magnifier icon at the top of the list, type ${JSON.stringify(query)} and write down the name of every chat row it shows, exactly as written, without the member count after a group's name. Clear the search with the X next to the field. Then click the person icon (친구) in the left rail, click the magnifier icon above the list (not the person icon with a plus), type ${JSON.stringify(query)} and write down the name of every friend it shows, exactly as written. Clear that search too. Do not open any chat or profile.`,
+      resultSchema: {
+        type: 'object',
+        properties: {
+          chats: { type: 'array', items: { type: 'string' } },
+          friends: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['chats', 'friends'],
+        additionalProperties: false,
+      },
+      resultParser: z.object({ chats: z.array(z.string()), friends: z.array(z.string()) }),
+      readOnly: true,
+    })
+    return [...result.chats, ...result.friends]
+  }
+
   /** Last messages of one chat. Opening the chat marks it read, as it would for a person. */
-  async readChat(chat: ChatTarget, limit = 20): Promise<KakaoDesktopMessage[]> {
-    const { result } = await this.lock.withLock(() =>
-      this.run({
-        instruction: `${openStep(chat)} Read the last ${limit} message bubbles, oldest first, scrolling up in the chat window if needed. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count.`,
+  async readChat(chat: ChatTarget, limit = 20): Promise<KakaoDesktopChatRead> {
+    const { result, target } = await this.lock.withLock(() =>
+      this.openChat(chat, (want) => ({
+        instruction: `${openStep(want)} Read the last ${limit} message bubbles, oldest first, scrolling up in the chat window if needed. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count.`,
         resultSchema: {
           type: 'object',
           properties: {
+            found: foundSchema,
             chat_title: { type: 'string' },
             is_self_chat: { type: 'boolean' },
             messages: { type: 'array', items: messageSchema },
           },
-          required: ['chat_title', 'is_self_chat', 'messages'],
+          required: ['found', 'chat_title', 'is_self_chat', 'messages'],
           additionalProperties: false,
         },
-        resultParser: z.object({ chat_title: z.string(), is_self_chat: z.boolean(), messages: z.array(messageParser) }),
+        resultParser: z.object({
+          found: z.boolean(),
+          chat_title: z.string(),
+          is_self_chat: z.boolean(),
+          messages: z.array(messageParser),
+        }),
         readOnly: true,
-        clickNewWindows: typeof chat !== 'string',
-      }),
+        clickNewWindows: typeof want !== 'string',
+      })),
     )
-    if (!isRequestedChat(chat, result, result.chat_title)) {
-      throw new KakaoDesktopError(`Opened "${result.chat_title}" instead of "${label(chat)}".`, 'task_failed')
+    if (!isRequestedChat(target, result, result.chat_title)) {
+      throw new KakaoDesktopError(`Opened "${result.chat_title}" instead of "${label(target)}".`, 'task_failed')
     }
-    return result.messages.slice(-limit)
+    return {
+      chat: typeof target === 'string' ? target : result.chat_title,
+      ...requestedOf(chat),
+      messages: result.messages.slice(-limit),
+    }
   }
 
   /**
@@ -261,42 +314,47 @@ export class KakaoTalkDesktopClient {
    * separate task read, with no friend or chat sharing it), clicks the box and pastes
    * the text. The model must then see the text in the box; the box is clicked again
    * and Enter pressed exactly once, with focus, the window under the box and the
-   * pointer re-checked between steps. The model checks the result afterwards.
+   * pointer re-checked between steps. The model checks the result afterwards. A name not
+   * found as written is resolved first (see `openChat`); `chat` in the result is the window
+   * that got the message and `requested` the name as given.
    */
   async sendMessage(chat: ChatTarget, text: string): Promise<KakaoDesktopSendResult> {
     if (!text.trim()) throw new KakaoDesktopError('Message text is empty.', 'invalid_option')
     if (typeof chat === 'string' && !chat.trim()) throw new KakaoDesktopError('Chat name is empty.', 'invalid_option')
     // No model call when a cap is already reached; the send is recorded right before Enter.
     this.limiter.check()
-    return this.lock.withLock(() => this.submit(chat, text))
+    return this.lock.withLock(async () => ({ ...(await this.submit(chat, text)), ...requestedOf(chat) }))
   }
 
   private async submit(chat: ChatTarget, text: string): Promise<KakaoDesktopSendResult> {
     const profile = typeof chat === 'string' ? null : await this.ownProfileName()
-    const open = await this.run({
-      instruction: `${openStep(chat)} Leave that chat open in its own, focused window. Do not type anything. Report the chat name exactly as the chat window shows it, the center of the message input box at the bottom of that chat window, whether it is empty, and the last ${RECENT_BUBBLES} message bubbles.`,
+    const open = await this.openChat(chat, (want) => ({
+      instruction: `${openStep(want)} Leave that chat open in its own, focused window. Do not type anything. Report the chat name exactly as the chat window shows it, the center of the message input box at the bottom of that chat window, whether it is empty, and the last ${RECENT_BUBBLES} message bubbles.`,
       resultSchema: {
         type: 'object',
         properties: {
+          found: foundSchema,
           chat_title: { type: 'string' },
           is_self_chat: { type: 'boolean' },
           input_box: { type: 'array', items: { type: 'integer' }, description: '[x, y] in screenshot pixels' },
           ...composerSchema,
         },
-        required: ['chat_title', 'is_self_chat', 'input_box', 'recent', 'input_empty'],
+        required: ['found', 'chat_title', 'is_self_chat', 'input_box', 'recent', 'input_empty'],
         additionalProperties: false,
       },
       resultParser: composerParser.extend({
+        found: z.boolean(),
         chat_title: z.string(),
         is_self_chat: z.boolean(),
         input_box: z.array(z.number()).length(2),
       }),
       readOnly: true,
-      clickNewWindows: typeof chat !== 'string',
-    })
+      clickNewWindows: typeof want !== 'string',
+    }))
+    const want = open.target
     if (!open.result.input_empty) {
       throw new KakaoDesktopError(
-        `Refusing to send: the message box of "${label(chat)}" already holds a draft, which Enter would send along.`,
+        `Refusing to send: the message box of "${label(want)}" already holds a draft, which Enter would send along.`,
         'task_failed',
       )
     }
@@ -304,11 +362,11 @@ export class KakaoTalkDesktopClient {
     const target = await this.desktop.activeWindow()
     if (
       target === null ||
-      !isRequestedChat(chat, open.result, target.name) ||
+      !isRequestedChat(want, open.result, target.name) ||
       (profile !== null && !sameChat(profile, target.name))
     ) {
       throw new KakaoDesktopError(
-        `Refusing to send: the focused window is ${target ? `"${target.name}"` : 'unknown'}, not "${label(chat)}".`,
+        `Refusing to send: the focused window is ${target ? `"${target.name}"` : 'unknown'}, not "${label(want)}".`,
         'task_failed',
       )
     }

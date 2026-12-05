@@ -150,7 +150,7 @@ export class KakaoDesktopWatcher {
     if (unread > this.opts.maxMessagesPerChat) {
       events.push({ type: 'overflow', chat: chat.name, unread, read: this.opts.maxMessagesPerChat })
     }
-    const messages = await this.client.readChat(chat.name, limit)
+    const { messages } = await this.client.readChat(chat.name, limit)
     const keys = messages.map((m) => messageKey(chat.name, m))
     const prev = this.lastRead.get(chat.name)
     this.lastRead.set(chat.name, keys)

@@ -3,10 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { KakaoTalkDesktopClient, sameChat, SELF_CHAT } from './client'
+import { KakaoTalkDesktopClient, SELF_CHAT } from './client'
 import { ComputerAgent } from './computer-agent'
 import type { DesktopWindow } from './controller'
 import { FileLock } from './lock'
+import { sameChat } from './names'
 import { ActionPacer, SendLimiter, type Sleep } from './pacing'
 import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse } from './test-helpers'
 
@@ -57,7 +58,7 @@ const A = { sender: '꽃집', text: '견적 보내드렸어요', time: '오후 3
 const mine = (text: string) => ({ sender: 'me', text, time: null })
 const theirs = (text: string) => ({ sender: '상대', text, time: '오후 3:10' })
 const openedAs = (title: string, selfChat: boolean, recent: unknown[] = [A]) =>
-  finish({ chat_title: title, is_self_chat: selfChat, input_box: [640, 700], input_empty: true, recent })
+  finish({ found: true, chat_title: title, is_self_chat: selfChat, input_box: [640, 700], input_empty: true, recent })
 const opened = openedAs(CHAT, false)
 const profileRead = (name = PROFILE, friends = 0, chats = 0) =>
   finish({ profile_name: name, same_name_friends: friends, same_name_chats: chats })
@@ -126,24 +127,94 @@ describe('KakaoTalkDesktopClient', () => {
 
   it('reads a chat and checks the window title', async () => {
     const { client } = setup([
-      finish({ chat_title: CHAT, is_self_chat: false, messages: [{ sender: CHAT, text: '안녕하세요', time: null }] }),
+      finish({
+        found: true,
+        chat_title: CHAT,
+        is_self_chat: false,
+        messages: [{ sender: CHAT, text: '안녕하세요', time: null }],
+      }),
     ])
-    expect(await client.readChat(CHAT)).toHaveLength(1)
-    const wrong = setup([finish({ chat_title: '꽃집', is_self_chat: false, messages: [] })])
+    expect(await client.readChat(CHAT)).toMatchObject({
+      chat: CHAT,
+      requested: CHAT,
+      messages: [{ text: '안녕하세요' }],
+    })
+    const wrong = setup([finish({ found: true, chat_title: '꽃집', is_self_chat: false, messages: [] })])
     await expect(wrong.client.readChat(CHAT)).rejects.toMatchObject({ code: 'task_failed' })
   })
 
+  describe('a name not found as written', () => {
+    const readAs = (title: string) => finish({ found: true, chat_title: title, is_self_chat: false, messages: [] })
+    const readMissing = finish({ found: false, chat_title: '', is_self_chat: false, messages: [] })
+    const openMissing = finish({
+      found: false,
+      chat_title: '',
+      is_self_chat: false,
+      input_box: [0, 0],
+      input_empty: true,
+      recent: [],
+    })
+    const searched = (chats: string[], friends: string[]) => finish({ chats, friends })
+    const instruction = (api: ScriptedClient, i: number) => JSON.stringify(api.requests[i]!.messages[0])
+
+    it('drops an honorific and sends to the friend saved under the rest', async () => {
+      const { client, desktop, api } = setup([
+        openMissing,
+        searched(['길동 동호회'], ['홍길동', '길동']),
+        openedAs('길동', false),
+        drafted('x'),
+        after(A, mine('x')),
+      ])
+      desktop.windows = [chatWindow('길동'), MAIN_WINDOW]
+      desktop.active = [chatWindow('길동')]
+      expect(await client.sendMessage('길동님', 'x')).toMatchObject({ chat: '길동', requested: '길동님', sent: true })
+      expect(instruction(api, 1)).toContain('type \\"길동\\"')
+      expect(instruction(api, 2)).toContain('Open the chat named \\"길동\\"')
+    })
+
+    it('takes the one chat or friend whose name contains the given name', async () => {
+      // A friend with a 1:1 chat shows up in both tabs under one name.
+      const { client, api } = setup([readMissing, searched(['홍길동'], ['홍길동']), readAs('홍길동')])
+      expect(await client.readChat('길동 씨')).toEqual({ chat: '홍길동', requested: '길동 씨', messages: [] })
+      expect(instruction(api, 2)).toContain('Open the chat named \\"홍길동\\"')
+    })
+
+    it('lists every candidate instead of picking one, and opens nothing', async () => {
+      const { client, desktop, api } = setup([openMissing, searched(['민지네 가족'], ['김민지', '이민지'])])
+      await expect(client.sendMessage('민지님', 'x')).rejects.toMatchObject({
+        code: 'ambiguous',
+        candidates: ['민지네 가족', '김민지', '이민지'],
+        message: expect.stringContaining('"김민지", "이민지"'),
+      })
+      expect(api.requests).toHaveLength(2)
+      expect(keyboardTouched(desktop)).toBe(false)
+    })
+
+    it('is not_found when no name contains it', async () => {
+      const { client, api } = setup([readMissing, searched([], ['홍길순'])])
+      await expect(client.readChat('길동님')).rejects.toMatchObject({ code: 'not_found' })
+      expect(api.requests).toHaveLength(2)
+    })
+
+    it('opens a name that really ends in an honorific as written, without searching', async () => {
+      const { client, api } = setup([readAs('선생님')])
+      expect(await client.readChat('선생님')).toEqual({ chat: '선생님', requested: '선생님', messages: [] })
+      expect(api.requests).toHaveLength(1)
+      expect(instruction(api, 0)).toContain('Open the chat named \\"선생님\\"')
+    })
+  })
+
   it('reads 나와의 채팅 only when the model verified the self chat', async () => {
-    const self = setup([finish({ chat_title: PROFILE, is_self_chat: true, messages: [] })])
-    expect(await self.client.readChat(SELF_CHAT)).toEqual([])
-    const other = setup([finish({ chat_title: PROFILE, is_self_chat: false, messages: [] })])
+    const self = setup([finish({ found: true, chat_title: PROFILE, is_self_chat: true, messages: [] })])
+    expect(await self.client.readChat(SELF_CHAT)).toEqual({ chat: PROFILE, messages: [] })
+    const other = setup([finish({ found: true, chat_title: PROFILE, is_self_chat: false, messages: [] })])
     await expect(other.client.readChat(SELF_CHAT)).rejects.toMatchObject({ code: 'task_failed' })
   })
 
   it('sends by clicking the box, pasting and pressing Enter exactly once', async () => {
     const { client, desktop, api } = setup([opened, drafted('테스트 메시지'), after(A, mine('테스트 메시지'))])
     const res = await client.sendMessage(CHAT, '테스트 메시지')
-    expect(res).toEqual({ chat: CHAT, text: '테스트 메시지', sent: true, observed: '테스트 메시지' })
+    expect(res).toEqual({ chat: CHAT, requested: CHAT, text: '테스트 메시지', sent: true, observed: '테스트 메시지' })
     const ops = desktop.calls.filter((c) => c.op !== 'screenshot')
     expect(ops).toEqual([
       { op: 'click', args: [960, 1050, 'left', 1, undefined] },
@@ -278,7 +349,7 @@ describe('KakaoTalkDesktopClient', () => {
     const card = { id: '5', name: PROFILE, x: 960, y: 0, width: 960, height: 1080 }
     const clickCard = reply([toolUse('left_click', { coordinate: [1000, 700] })])
     const read = (selfChat: boolean, title: string) =>
-      finish({ chat_title: title, is_self_chat: selfChat, messages: [] })
+      finish({ found: true, chat_title: title, is_self_chat: selfChat, messages: [] })
     const self = setup([clickCard, read(true, PROFILE)])
     self.desktop.windows = [card, ...self.desktop.windows]
     self.desktop.visible = ['1']
@@ -428,7 +499,14 @@ describe('KakaoTalkDesktopClient', () => {
 
   it('refuses to send when the message box already holds a draft', async () => {
     const { client, desktop } = setup([
-      finish({ chat_title: CHAT, is_self_chat: false, input_box: [640, 700], input_empty: false, recent: [] }),
+      finish({
+        found: true,
+        chat_title: CHAT,
+        is_self_chat: false,
+        input_box: [640, 700],
+        input_empty: false,
+        recent: [],
+      }),
     ])
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
     expect(desktop.calls.some((c) => c.op === 'click') || keyboardTouched(desktop)).toBe(false)

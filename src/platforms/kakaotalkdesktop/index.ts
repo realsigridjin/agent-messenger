@@ -1,4 +1,5 @@
-export { KakaoTalkDesktopClient, sameChat } from './client'
+export { KakaoTalkDesktopClient } from './client'
+export { sameChat } from './names'
 export {
   ComputerAgent,
   DEFAULT_MODEL,

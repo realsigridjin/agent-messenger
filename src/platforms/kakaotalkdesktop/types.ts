@@ -7,6 +7,8 @@ export type KakaoDesktopErrorCode =
   | 'model_error'
   | 'step_limit'
   | 'task_failed'
+  | 'not_found'
+  | 'ambiguous'
   | 'rate_limited'
   | 'ledger_unreadable'
   | 'busy'
@@ -17,19 +19,27 @@ export type KakaoDesktopErrorCode =
 export class KakaoDesktopError extends Error {
   code: KakaoDesktopErrorCode
   suggestion?: string
+  /** With `ambiguous`: every name the request could mean, exactly as KakaoTalk shows it. */
+  candidates?: string[]
 
-  constructor(message: string, code: KakaoDesktopErrorCode = 'kakao_desktop_error', extra?: { suggestion?: string }) {
+  constructor(
+    message: string,
+    code: KakaoDesktopErrorCode = 'kakao_desktop_error',
+    extra?: { suggestion?: string; candidates?: string[] },
+  ) {
     super(message)
     this.name = 'KakaoDesktopError'
     this.code = code
     this.suggestion = extra?.suggestion
+    this.candidates = extra?.candidates
   }
 
-  toJSON(): { error: string; code: KakaoDesktopErrorCode; suggestion?: string } {
+  toJSON(): { error: string; code: KakaoDesktopErrorCode; suggestion?: string; candidates?: string[] } {
     return {
       error: this.message,
       code: this.code,
       ...(this.suggestion ? { suggestion: this.suggestion } : {}),
+      ...(this.candidates ? { candidates: this.candidates } : {}),
     }
   }
 }
@@ -58,8 +68,20 @@ export interface KakaoDesktopMessage {
   time: string | null
 }
 
-export interface KakaoDesktopSendResult {
+/** The last messages of one chat, and the chat they came from. */
+export interface KakaoDesktopChatRead {
+  /** The chat that was read: the name it resolved to, or the profile name for your own chat. */
   chat: string
+  /** The chat name as given; absent for your own chat. */
+  requested?: string
+  messages: KakaoDesktopMessage[]
+}
+
+export interface KakaoDesktopSendResult {
+  /** The title of the chat window that got the message: the chat the name resolved to. */
+  chat: string
+  /** The chat name as given; absent for your own chat. */
+  requested?: string
   text: string
   /** True only when a new bubble with the text was seen after Enter. */
   sent: boolean

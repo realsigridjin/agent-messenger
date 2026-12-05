@@ -8,7 +8,7 @@ import { SELF_CHAT, type ChatTarget } from '../client'
 import { KakaoDesktopError } from '../types'
 import { createClient, parsePositiveInt, withUsage, type CommonOptions } from './shared'
 
-/** `--self` is your own chat (나와의 채팅); a chat argument is always a chat name, taken literally. */
+/** `--self` is your own chat (나와의 채팅); a chat argument is always a chat or friend name (see readChat). */
 function targetOf(chat: string | undefined, self: boolean | undefined): ChatTarget {
   if (self === true && chat === undefined) return SELF_CHAT
   if (self !== true && chat !== undefined) return chat
@@ -22,8 +22,8 @@ async function listAction(chat: string | undefined, options: TargetOptions & { l
     const target = targetOf(chat, options.self)
     const limit = parsePositiveInt(options.limit, 20, '--limit')
     const client = createClient(options)
-    const messages = await client.readChat(target, limit)
-    console.log(formatOutput(withUsage(client, messages, options.verbose), options.pretty))
+    const read = await client.readChat(target, limit)
+    console.log(formatOutput(withUsage(client, read, options.verbose), options.pretty))
     process.exit(0)
   } catch (error) {
     handleError(error as Error)

@@ -18,6 +18,16 @@ const createReadApi = (opts: ReadApiOptions) => createApi({ inbox: tempInbox(), 
 const TOKEN = 'x'.repeat(40)
 const usage = { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 0, steps: 1, actions: 1 }
 
+/** How the client resolves names: "길동님" is the friend "홍길동"; "지수" and "nobody" do not resolve. */
+function resolve(chat: string): string {
+  if (chat === '지수') {
+    throw new KakaoDesktopError('could be several', 'ambiguous', { candidates: ['김지수', '이지수'] })
+  }
+  if (chat === 'nobody') throw new KakaoDesktopError('no such chat', 'not_found')
+  return chat === '길동님' ? '홍길동' : chat
+}
+const requested = (target: ChatTarget) => (typeof target === 'string' ? { requested: target } : {})
+
 function fakeClient(log: string[], delay = 0) {
   return () => ({
     usage,
@@ -36,16 +46,21 @@ function fakeClient(log: string[], delay = 0) {
       log.push(`send:${chat}:${text}`)
       if (chat === 'busy') throw new KakaoDesktopError('wait 20s', 'rate_limited')
       if (chat === 'unseen') return { chat, text, sent: false, observed: null, unconfirmed: 'look at the chat' }
-      return { chat, text, sent: true, observed: text }
+      return { chat: resolve(chat), ...requested(target), text, sent: true, observed: text }
     },
     async readChat(target: ChatTarget, limit: number) {
       const chat = typeof target === 'string' ? target : '(self)'
       log.push(`read:${chat}:${limit}`)
       if (chat === 'boom') throw new KakaoDesktopError('could not open', 'task_failed')
-      return [
-        { sender: 'me', text: 'hi', time: null },
-        { sender: chat, text: 'reply', time: 'PM 3:50' },
-      ]
+      const resolved = resolve(chat)
+      return {
+        chat: resolved,
+        ...requested(target),
+        messages: [
+          { sender: 'me', text: 'hi', time: null },
+          { sender: resolved, text: 'reply', time: 'PM 3:50' },
+        ],
+      }
     },
   })
 }
@@ -80,7 +95,7 @@ describe('createReadApi', () => {
     const api = createReadApi({ token: TOKEN, createClient: fakeClient(log), allowSend: true, maxTextLength: 10 })
     expect((await api(post('/send', { chat: 'a', text: 'b' }, 'y'.repeat(40)))).status).toBe(401)
     const ok = await (await api(post('/send', { chat: ' 꽃집 ', text: '안녕하세요' }))).json()
-    expect(ok.data).toEqual({ chat: '꽃집', text: '안녕하세요', sent: true, observed: '안녕하세요' })
+    expect(ok.data).toEqual({ chat: '꽃집', requested: '꽃집', text: '안녕하세요', sent: true, observed: '안녕하세요' })
     expect((await api(post('/send', { chat: 'a', text: '  ' }))).status).toBe(400)
     expect((await api(post('/send', { chat: 'a', text: 'x'.repeat(11) }))).status).toBe(400)
     expect((await api(post('/send', { text: 'hi' }))).status).toBe(400)
@@ -148,6 +163,24 @@ describe('createReadApi', () => {
     expect((await (await api(post('/ack', { chat: '민지' }))).json()).data.reported).toBe(2)
     // The ledger and ack never touch the display.
     expect(log).toEqual(['search:민지:20', 'search:민지:20', 'send:민지:hi', 'read:민지:20'])
+  })
+
+  it('keeps the ledger under the name a chat resolved to, and maps unresolved names to 404 and 422', async () => {
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient([]), allowSend: true })
+    const sent = await (await api(post('/send', { chat: '길동님', text: 'hi' }))).json()
+    expect(sent.data).toMatchObject({ chat: '홍길동', requested: '길동님', sent: true })
+    const read = await (await api(post('/messages', { chat: '길동님' }))).json()
+    expect(read).toMatchObject({ chat: '홍길동', requested: '길동님', gap: false })
+    expect(read.new.map((m: { text: string }) => m.text)).toEqual(['reply'])
+    const ledger = await (await api(post('/ledger', { chat: '홍길동' }))).json()
+    expect(ledger.data.messages.map((m: { text: string }) => m.text)).toEqual(['hi', 'reply'])
+
+    const ambiguous = await api(post('/messages', { chat: '지수' }))
+    expect(ambiguous.status).toBe(422)
+    expect(await ambiguous.json()).toMatchObject({ code: 'ambiguous', candidates: ['김지수', '이지수'] })
+    const missing = await api(post('/send', { chat: 'nobody', text: 'hi' }))
+    expect(missing.status).toBe(404)
+    expect((await missing.json()).code).toBe('not_found')
   })
 
   it('caps the default ledger limit at maxLimit', async () => {

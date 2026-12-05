@@ -6,7 +6,7 @@ import { handleError } from '@/shared/utils/error-handler'
 
 import { SELF_CHAT, type KakaoTalkDesktopClient } from '../client'
 import { InboxStore } from '../inbox'
-import { KakaoDesktopError } from '../types'
+import { KakaoDesktopError, type KakaoDesktopErrorCode } from '../types'
 import { createClient, parsePositiveInt, type CommonOptions } from './shared'
 
 type ClientFactory = () => Pick<
@@ -36,6 +36,14 @@ const ENDPOINTS = [
 ]
 const PATHS = ['/chats', '/messages', '/ledger', '/ack', '/send']
 
+/** Task errors that are the caller's to act on; every other one is a 502. */
+const ERROR_STATUS: Partial<Record<KakaoDesktopErrorCode, number>> = {
+  invalid_option: 400,
+  not_found: 404,
+  ambiguous: 422,
+  rate_limited: 429,
+}
+
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
 
@@ -52,7 +60,8 @@ function authorized(header: string | null, token: string): boolean {
  * so requests that use it run one at a time, in order, and each task also holds the client's
  * desktop lock file, which CLI commands using the same config dir take too.
  *
- * Statuses: 400 for a bad body or option, 401 without the token, 409 when `/send` pressed
+ * Statuses: 400 for a bad body or option, 401 without the token, 404 when no chat or friend has
+ * the name (`not_found`), 422 when a name could mean several (`ambiguous`, with `candidates`), 409 when `/send` pressed
  * Enter but saw no new bubble (`data.sent` is false; the message may be posted, so look at the
  * chat before retrying), 429 at a send cap, 502 when a task fails.
  *
@@ -62,7 +71,7 @@ function authorized(header: string | null, token: string): boolean {
  *
  *   GET  /health                            no auth
  *   POST /chats    {limit?, unread? | query?} chat rows with kind and changed (nothing is marked read)
- *   POST /messages {chat|self, limit?}       last messages, plus new/unreported/gap (marks the chat read)
+ *   POST /messages {chat|self, limit?}       last messages, the chat they came from, new/unreported/gap (marks it read)
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
  *   POST /send     {chat|self, text}         one message (only with allowSend); self: true = 나와의 채팅
@@ -141,9 +150,10 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
           const client = opts.createClient()
           const data = await client.sendMessage(self ? SELF_CHAT : chat, text)
           // The message is out: a ledger failure must not read as a failed send, which a caller would retry.
+          // It is stored under the chat the name resolved to, which is where later reads store theirs.
           if (data.sent && !self) {
             try {
-              inbox.recordSent(chat, text)
+              inbox.recordSent(data.chat, text)
             } catch (error) {
               process.stderr.write(`agent-kakaotalk-desktop: inbox not updated: ${(error as Error).message}\n`)
             }
@@ -158,17 +168,16 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         200,
         await serial(async () => {
           const client = opts.createClient()
-          const data = await client.readChat(self ? SELF_CHAT : chat, limit)
+          const { messages: data, ...read } = await client.readChat(self ? SELF_CHAT : chat, limit)
           // The self chat holds only this account's messages, so it has no ledger.
           return self
-            ? { data, usage: client.usage }
-            : { data, ...inbox.mergeMessages(chat, data), usage: client.usage }
+            ? { data, ...read, usage: client.usage }
+            : { data, ...read, ...inbox.mergeMessages(read.chat, data), usage: client.usage }
         }),
       )
     } catch (error) {
       if (error instanceof KakaoDesktopError) {
-        const status = error.code === 'invalid_option' ? 400 : error.code === 'rate_limited' ? 429 : 502
-        return json(status, error.toJSON())
+        return json(ERROR_STATUS[error.code] ?? 502, error.toJSON())
       }
       return json(500, { error: (error as Error).message })
     }

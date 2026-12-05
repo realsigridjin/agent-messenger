@@ -18,7 +18,7 @@ function fakeClient(unread: KakaoDesktopChat[], messages: KakaoDesktopMessage[])
       },
       readChat: async (name: string) => {
         calls.read.push(name)
-        return messages
+        return { chat: name, messages }
       },
     },
   }
@@ -68,7 +68,7 @@ describe('KakaoDesktopWatcher', () => {
     const broken = new KakaoDesktopWatcher(
       {
         unreadChats: async () => Promise.reject(Object.assign(new Error('not logged in'), { code: 'task_failed' })),
-        readChat: async () => [],
+        readChat: async (name: string) => ({ chat: name, messages: [] }),
       },
       { screenshot: async () => white },
     )
@@ -83,7 +83,10 @@ describe('KakaoDesktopWatcher', () => {
       [msgs[0]!, x, x],
     ]
     const w = new KakaoDesktopWatcher(
-      { unreadChats: async () => [chat], readChat: async () => reads.shift() ?? [] },
+      {
+        unreadChats: async () => [chat],
+        readChat: async (name: string) => ({ chat: name, messages: reads.shift() ?? [] }),
+      },
       { screenshot: async () => white },
       { ...DEFAULT_WATCH, heartbeatTicks: 1 },
     )
@@ -102,7 +105,7 @@ describe('KakaoDesktopWatcher', () => {
         unreadChats: async () => [chat, other],
         readChat: async (name: string) => {
           if (name === '드레스샵') throw Object.assign(new Error('chat not found'), { code: 'task_failed' })
-          return msgs
+          return { chat: name, messages: msgs }
         },
       },
       { screenshot: async () => white },
