@@ -98,6 +98,24 @@ export interface KakaoDesktopSendResult {
   unconfirmed?: string
 }
 
+/** What creating a group chat did (see KakaoTalkDesktopClient.createGroupChat). */
+export interface KakaoDesktopGroupResult {
+  /** The new group's chat window title, which names its members until someone renames it. */
+  chat: string
+  /** The friends invited, by the names the picker showed. */
+  members: string[]
+  /** The member names as given. */
+  requested: string[]
+  /** True when the window was closed before anything was typed, so no room was created. */
+  dry_run: boolean
+  text: string
+  /** True only when the first message's bubble was seen after Enter; never on a dry run. */
+  sent: boolean
+  observed: string | null
+  /** Set when Enter was pressed but the bubble was not seen: the group may exist; look before retrying. */
+  unconfirmed?: string
+}
+
 export interface KakaoDesktopUsage {
   input_tokens: number
   output_tokens: number

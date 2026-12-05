@@ -11,16 +11,16 @@ import { createClient, parsePositiveInt, type CommonOptions } from './shared'
 
 type ClientFactory = () => Pick<
   KakaoTalkDesktopClient,
-  'listChats' | 'unreadChats' | 'readChat' | 'sendMessage' | 'usage'
+  'listChats' | 'unreadChats' | 'readChat' | 'sendMessage' | 'createGroupChat' | 'usage'
 >
 
 export interface ReadApiOptions {
   token: string
   createClient: ClientFactory
   maxLimit?: number
-  /** Enables POST /send. Off by default. The client's send caps and ledger still apply. */
+  /** Enables POST /send and creating a group with POST /group. Off by default. The client's send caps and ledger still apply. */
   allowSend?: boolean
-  /** Longest message accepted by POST /send. */
+  /** Longest message accepted by POST /send and POST /group. */
   maxTextLength?: number
   /** Ledger of chat rows and messages read (default: the config dir's inbox.json). */
   inbox?: InboxStore
@@ -33,8 +33,10 @@ const ENDPOINTS = [
   'POST /ledger',
   'POST /ack',
   'POST /send (when enabled)',
+  'POST /group (a dry run always; creating when sending is enabled)',
 ]
-const PATHS = ['/chats', '/messages', '/ledger', '/ack', '/send']
+const PATHS = ['/chats', '/messages', '/ledger', '/ack', '/send', '/group']
+const SEND_DISABLED = { error: 'sending is disabled on this server', code: 'send_disabled' }
 
 /** Task errors that are the caller's to act on; every other one is a 502. */
 const ERROR_STATUS: Partial<Record<KakaoDesktopErrorCode, number>> = {
@@ -62,7 +64,7 @@ function authorized(header: string | null, token: string): boolean {
  *
  * Statuses: 400 for a bad body or option, 401 without the token, 404 when no chat or friend has
  * the name (`not_found`), 422 when a name could mean several (`ambiguous`, with `candidates`), 409 when `/send` pressed
- * Enter but saw no new bubble (`data.sent` is false; the message may be posted, so look at the
+ * Enter but saw no new bubble (`data.sent` is false; also `/group`; the message may be posted, so look at the
  * chat before retrying), 429 at a send cap, 502 when a task fails.
  *
  * Every read also goes into the inbox ledger (see InboxStore): chat rows get `changed` (new
@@ -75,6 +77,7 @@ function authorized(header: string | null, token: string): boolean {
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
  *   POST /send     {chat|self, text}         one message (only with allowSend); self: true = 나와의 채팅
+ *   POST /group    {members, text?, dryRun?} a new group chat and its first message (allowSend), or a dry run
  */
 export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<Response> {
   const maxLimit = opts.maxLimit ?? 50
@@ -87,6 +90,23 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
     const next = queue.then(fn, fn).finally(() => pending--)
     queue = next.catch(() => undefined)
     return next
+  }
+  const messageText = (raw: unknown) => {
+    const text = typeof raw === 'string' ? raw : ''
+    if (!text.trim()) throw new KakaoDesktopError('text (string) is required.', 'invalid_option')
+    if (text.length > maxTextLength) {
+      throw new KakaoDesktopError(`text is longer than ${maxTextLength} characters.`, 'invalid_option')
+    }
+    return text
+  }
+  // The message is out: a ledger failure must not read as a failed send, which a caller would retry.
+  // It is stored under the chat the name resolved to, which is where later reads store theirs.
+  const recordSent = (chat: string, text: string) => {
+    try {
+      inbox.recordSent(chat, text)
+    } catch (error) {
+      process.stderr.write(`agent-kakaotalk-desktop: inbox not updated: ${(error as Error).message}\n`)
+    }
   }
   const limitOf = (raw: unknown, fallback: number) => {
     if (raw === undefined) return Math.min(fallback, maxLimit)
@@ -106,7 +126,7 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
       return json(404, { error: 'not found', endpoints: ENDPOINTS })
     }
     if (path === '/send' && opts.allowSend !== true) {
-      return json(403, { error: 'sending is disabled on this server', code: 'send_disabled' })
+      return json(403, SEND_DISABLED)
     }
 
     try {
@@ -134,6 +154,23 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
           }),
         )
       }
+      if (path === '/group') {
+        const { members } = body
+        if (!Array.isArray(members) || !members.every((m): m is string => typeof m === 'string' && m.length <= 50)) {
+          throw new KakaoDesktopError('members must be an array of friend names (strings).', 'invalid_option')
+        }
+        // A dry run types nothing, so it needs no allowSend; it still drives the display, behind the lock.
+        const dryRun = body.dryRun === true
+        if (!dryRun && opts.allowSend !== true) return json(403, SEND_DISABLED)
+        const text = dryRun ? '' : messageText(body.text)
+        const result = await serial(async () => {
+          const client = opts.createClient()
+          const data = await client.createGroupChat(members, text, { dryRun })
+          if (data.sent) recordSent(data.chat, text)
+          return { data, usage: client.usage }
+        })
+        return json(result.data.sent || result.data.dry_run ? 200 : 409, result)
+      }
       const chat = typeof body.chat === 'string' ? body.chat.trim() : ''
       // `self: true` (POST /messages and /send) is your own chat; `chat` is always a chat name.
       const self = body.self === true && (path === '/messages' || path === '/send')
@@ -141,23 +178,11 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
       if (path === '/ledger') return json(200, { data: inbox.ledger(chat, limitOf(body.limit, 100)) })
       if (path === '/ack') return json(200, { data: inbox.ack(chat) })
       if (path === '/send') {
-        const text = typeof body.text === 'string' ? body.text : ''
-        if (!text.trim()) throw new KakaoDesktopError('text (string) is required.', 'invalid_option')
-        if (text.length > maxTextLength) {
-          throw new KakaoDesktopError(`text is longer than ${maxTextLength} characters.`, 'invalid_option')
-        }
+        const text = messageText(body.text)
         const result = await serial(async () => {
           const client = opts.createClient()
           const data = await client.sendMessage(self ? SELF_CHAT : chat, text)
-          // The message is out: a ledger failure must not read as a failed send, which a caller would retry.
-          // It is stored under the chat the name resolved to, which is where later reads store theirs.
-          if (data.sent && !self) {
-            try {
-              inbox.recordSent(data.chat, text)
-            } catch (error) {
-              process.stderr.write(`agent-kakaotalk-desktop: inbox not updated: ${(error as Error).message}\n`)
-            }
-          }
+          if (data.sent && !self) recordSent(data.chat, text)
           return { data, usage: client.usage }
         })
         // Not 5xx: HTTP clients retry those on their own, and this message may already be posted.

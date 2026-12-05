@@ -221,6 +221,44 @@ describe('ComputerAgent', () => {
     expect(errors).toEqual([false, true, true, true, true])
   })
 
+  it('lets a task use the one window it names, except its bottom row, and type only there', async () => {
+    const picker = { id: '7', name: '대화상대 선택', x: 960, y: 0, width: 960, height: 1080 }
+    const desktop = new FakeDesktop()
+    desktop.windows = [picker, MAIN_WINDOW]
+    // Focus stays in the picker until the last step, when another window takes it.
+    desktop.active = [picker, picker, { ...MAIN_WINDOW, id: '9', name: '알림' }]
+    // Model coordinates are 2/3 of screen pixels (1280 / 1920).
+    const steps = [
+      toolUse('left_click', { coordinate: [933, 60] }), // the picker's search field
+      toolUse('type', { text: '길동' }),
+      toolUse('key', { text: 'BackSpace' }),
+      toolUse('key', { text: 'Return' }),
+      toolUse('type', { text: '길동\n' }),
+      toolUse('left_click', { coordinate: [933, 400] }), // a friend's checkbox
+      toolUse('left_click', { coordinate: [1200, 710] }), // 확인 in the bottom row
+      toolUse('left_click', { coordinate: [300, 400] }), // a chat row in the main window
+      toolUse('type', { text: '길동' }), // the last click was not in the picker
+      toolUse('left_click', { coordinate: [933, 60] }),
+      toolUse('type', { text: '길동' }), // the picker lost focus
+    ]
+    const client = new ScriptedClient([
+      ...steps.map((s) => reply([s])),
+      reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)]),
+    ])
+    await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run({ ...task(true), editWindow: '7' })
+
+    const errors = client.requests.slice(1).map((r) => lastToolResults(r)[0]!.is_error === true)
+    expect(errors).toEqual([false, false, false, true, true, false, true, false, true, false, true])
+    expect(desktop.calls.filter((c) => c.op !== 'screenshot')).toEqual([
+      { op: 'click', args: [1400, 90, 'left', 1, undefined] },
+      { op: 'typeText', args: ['길동'] },
+      { op: 'key', args: ['BackSpace', 1] },
+      { op: 'click', args: [1400, 600, 'left', 1, undefined] },
+      { op: 'click', args: [450, 600, 'left', 1, undefined] },
+      { op: 'click', args: [1400, 90, 'left', 1, undefined] },
+    ])
+  })
+
   it('accepts finish only in a turn of its own, so a failed action cannot be overridden', async () => {
     const client = new ScriptedClient([
       reply([

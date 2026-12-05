@@ -2,15 +2,27 @@ import { z } from 'zod'
 
 import type { ComputerAgent, AgentTask } from './computer-agent'
 import type { DesktopController, DesktopWindow } from './controller'
-import { toScreen } from './image'
+import { closeWindow, openGroup, parseMembers, type GroupDriver } from './group'
+import { framePoint } from './image'
 import { loose, samePreview } from './inbox'
 import { defaultDesktopLockPath, FileLock } from './lock'
 import { resolveName, sameChat, withoutHonorific } from './names'
 import { realSleep, SendLimiter, type ActionPacer, type Sleep } from './pacing'
 import {
+  composerParser,
+  composerSchema,
+  messageParser,
+  messageSchema,
+  pointParser,
+  pointSchema,
+  RECENT_BUBBLES,
+  type ComposerView,
+} from './schemas'
+import {
   KakaoDesktopError,
   type KakaoDesktopChat,
   type KakaoDesktopChatRead,
+  type KakaoDesktopGroupResult,
   type KakaoDesktopMessage,
   type KakaoDesktopRunResult,
   type KakaoDesktopSendResult,
@@ -47,41 +59,6 @@ const chatParser = z.object({
   unread: z.number().int().min(0),
   kind: z.enum(['personal', 'group', 'channel', 'self']).optional(),
 })
-
-const messageSchema = {
-  type: 'object',
-  properties: {
-    sender: {
-      type: 'string',
-      description:
-        "\"me\" for every bubble on the right side of the chat window: those are the account's own messages, usually yellow, with no name or profile picture next to them. Never write the chat's or a friend's name for a right-side bubble. For a bubble on the left, the sender name shown above it.",
-    },
-    text: {
-      type: 'string',
-      description:
-        'Bubble text exactly as shown. For photos, files or cards, a short [photo]/[file]/[card: title] description.',
-    },
-    time: { type: ['string', 'null'] },
-  },
-  required: ['sender', 'text', 'time'],
-  additionalProperties: false,
-}
-
-const messageParser = z.object({ sender: z.string(), text: z.string(), time: z.string().nullable() })
-
-/** Bubbles read before and after a send, to tell a new bubble from an old identical one. */
-const RECENT_BUBBLES = 3
-
-const composerSchema = {
-  recent: {
-    type: 'array',
-    items: messageSchema,
-    description: `The last ${RECENT_BUBBLES} message bubbles in the chat, oldest first (fewer if the chat has fewer). Only bubbles: leave out centered notices such as a date line or an invitation notice.`,
-  },
-  input_empty: { type: 'boolean', description: 'Whether the message input box is empty.' },
-}
-
-const composerParser = z.object({ recent: z.array(messageParser), input_empty: z.boolean() })
 
 export interface KakaoDesktopClientOptions {
   limiter?: SendLimiter
@@ -169,6 +146,7 @@ export class KakaoTalkDesktopClient {
   private readonly limiter: SendLimiter
   private readonly sleep: Sleep
   private readonly lock: FileLock
+  private readonly driver: GroupDriver
 
   constructor(
     private readonly agent: ComputerAgent,
@@ -179,6 +157,7 @@ export class KakaoTalkDesktopClient {
     this.sleep = opts.sleep ?? realSleep
     this.lock =
       opts.lock ?? new FileLock(defaultDesktopLockPath(), { waitMs: 180_000, pollMs: 1000, sleep: this.sleep })
+    this.driver = { run: (task) => this.run(task), desktop, sleep: this.sleep }
   }
 
   private async run<T>(task: AgentTask<T>) {
@@ -326,6 +305,41 @@ export class KakaoTalkDesktopClient {
     return this.lock.withLock(async () => ({ ...(await this.submit(chat, text)), ...requestedOf(chat) }))
   }
 
+  /**
+   * Create a regular group chat with `members` (2 to 10 friend names, each resolved like a chat
+   * name) and post `text` as its first message: KakaoTalk creates the room on the server only
+   * when that message is sent. The friend picker flow and the checks on the new window are in
+   * openGroup; the text then goes through the same guarded paste and Enter as sendMessage, under
+   * the same caps. With `dryRun` the new window is closed before anything is typed, so no room
+   * is created, and the result says which friends and window it would have used.
+   */
+  async createGroupChat(
+    members: readonly string[],
+    text: string,
+    opts: { dryRun?: boolean } = {},
+  ): Promise<KakaoDesktopGroupResult> {
+    const requested = parseMembers(members)
+    const dryRun = opts.dryRun === true
+    if (!dryRun) {
+      if (!text.trim()) {
+        throw new KakaoDesktopError(
+          'Message text is empty: a group chat exists only once its first message is sent.',
+          'invalid_option',
+        )
+      }
+      this.limiter.check()
+    }
+    return this.lock.withLock(async () => {
+      const group = await openGroup(this.driver, requested)
+      const made = { chat: group.window.name, members: group.members, requested, dry_run: dryRun }
+      if (dryRun) {
+        await closeWindow(this.desktop, group.window)
+        return { ...made, text, sent: false, observed: null }
+      }
+      return { ...(await this.deliver(group.window, group.composer, text)), ...made }
+    })
+  }
+
   private async submit(chat: ChatTarget, text: string): Promise<KakaoDesktopSendResult> {
     const profile = typeof chat === 'string' ? null : await this.ownProfileName()
     const open = await this.openChat(chat, (want) => ({
@@ -336,7 +350,7 @@ export class KakaoTalkDesktopClient {
           found: foundSchema,
           chat_title: { type: 'string' },
           is_self_chat: { type: 'boolean' },
-          input_box: { type: 'array', items: { type: 'integer' }, description: '[x, y] in screenshot pixels' },
+          input_box: pointSchema,
           ...composerSchema,
         },
         required: ['found', 'chat_title', 'is_self_chat', 'input_box', 'recent', 'input_empty'],
@@ -346,18 +360,12 @@ export class KakaoTalkDesktopClient {
         found: z.boolean(),
         chat_title: z.string(),
         is_self_chat: z.boolean(),
-        input_box: z.array(z.number()).length(2),
+        input_box: pointParser,
       }),
       readOnly: true,
       clickNewWindows: typeof want !== 'string',
     }))
     const want = open.target
-    if (!open.result.input_empty) {
-      throw new KakaoDesktopError(
-        `Refusing to send: the message box of "${label(want)}" already holds a draft, which Enter would send along.`,
-        'task_failed',
-      )
-    }
     // The recipient check uses the real X window title, not only what the model read off the screen.
     const target = await this.desktop.activeWindow()
     if (
@@ -370,10 +378,24 @@ export class KakaoTalkDesktopClient {
         'task_failed',
       )
     }
-    const [x, y] = toScreen([open.result.input_box[0]!, open.result.input_box[1]!], open.frame.scale, {
-      width: open.frame.screenWidth,
-      height: open.frame.screenHeight,
-    })
+    return this.deliver(target, { ...open.result, frame: open.frame }, text)
+  }
+
+  /**
+   * Pastes `text` into the message box of `target`, a chat window the caller has verified and
+   * that `seen` read, and presses Enter exactly once; sends and group creation both go through
+   * here. The box must be empty and inside the window; between the steps focus, the window under
+   * the box and the pointer are checked again, and the caps are checked and the send recorded
+   * under the display lock. Once Enter is pressed nothing reads as "not sent".
+   */
+  private async deliver(target: DesktopWindow, seen: ComposerView, text: string): Promise<KakaoDesktopSendResult> {
+    if (!seen.input_empty) {
+      throw new KakaoDesktopError(
+        `Refusing to send: the message box of "${target.name}" already holds a draft, which Enter would send along.`,
+        'task_failed',
+      )
+    }
+    const [x, y] = framePoint(seen.input_box, seen.frame)
     await this.assertBoxInWindow(target, [x, y], '')
 
     // Every send presses Enter under the display lock, so a slot free now is still free at Enter
@@ -427,7 +449,7 @@ export class KakaoTalkDesktopClient {
       }
     }
     const last = after.recent.at(-1)
-    const sent = after.input_empty && confirmsNewBubble(text, open.result.recent, after.recent)
+    const sent = after.input_empty && confirmsNewBubble(text, seen.recent, after.recent)
     // The bubble that confirms the send is this account's, whatever sender the model read on it.
     const observed = last !== undefined && (sent || last.sender === 'me') ? last.text : null
     if (sent) return { chat: target.name, text, sent: true, observed }

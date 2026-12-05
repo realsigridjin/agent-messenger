@@ -63,14 +63,24 @@ export interface AgentTask<T> {
    * hold a draft, stay refused.
    */
   clickNewWindows?: boolean
+  /**
+   * Read-only tasks only: the id of one window, such as the friend picker of a new group chat,
+   * whose controls the task may use. Clicks below its title bar are allowed except on its bottom
+   * row, where its confirm and cancel buttons are (the caller presses those itself, after checking
+   * what the task reports), and typing and editing keys reach it right after a click in it while
+   * it has focus. Enter stays refused.
+   */
+  editWindow?: string
 }
 
 interface InputPolicy {
   readOnly: boolean
   /** Windows visible when the task started; null when new windows get no exception. */
   openedBefore: ReadonlySet<string> | null
-  /** The last click of a read-only task landed in the main window's search band. */
-  searchFocused: boolean
+  /** The window `AgentTask.editWindow` names, or null. */
+  editWindow: string | null
+  /** Where the last click of a read-only task let typing go: the main window's search band or the edit window. */
+  typingIn: 'search' | 'edit' | null
 }
 
 export interface ComputerAgentOptions {
@@ -96,7 +106,7 @@ const SYSTEM_PROMPT = `You operate the official KakaoTalk desktop app (Windows b
 - KakaoTalk layout: the left rail switches between Friends, Chats and More. The chat list shows chat name, last message, time and an unread badge. Double-click a chat row to open it in its own window. A chat window has the message history above and the message input box at the bottom.
 - Use the search field (magnifier icon at the top of the list) to find a chat by name. Close any popups or ads with their X button, but never close or minimize the main KakaoTalk window itself.
 - Never send, delete, block, report, add friends or change settings unless the task says so. Never type into the message input box unless the task says so.
-- In read-only tasks, clicks inside a chat window are refused except on its title bar, and typing only works in the main window's search field right after you click it. Clicks on the main window's title bar, its right edge and the bottom of its left rail are refused too. Scroll a chat with the mouse wheel and close it with Escape or its X button. Right-click, drag, held keys and modifier keys are refused.
+- In read-only tasks, clicks inside a chat window are refused except on its title bar, and typing only works in the main window's search field (or in the one window a task names) right after you click it. Clicks on the main window's title bar, its right edge and the bottom of its left rail are refused too. Scroll a chat with the mouse wheel and close it with Escape or its X button. Right-click, drag, held keys and modifier keys are refused.
 - Escape is refused while the main window is in front: there it hides KakaoTalk. Close popups and clear the search field with their X buttons.
 - When you have the answer, call the finish tool once. If the task cannot be done (not logged in, chat not found, a dialog you do not understand), call finish with success=false and say why in note.`
 
@@ -144,7 +154,7 @@ const READ_ONLY_REFUSED = new Set([
   'hold_key',
 ])
 
-function isMainWindow(win: DesktopWindow): boolean {
+export function isMainWindow(win: DesktopWindow): boolean {
   return MAIN_WINDOW_TITLES.has(win.name.trim()) && win.height >= MAIN_WINDOW_MIN_HEIGHT_PX
 }
 
@@ -188,7 +198,8 @@ export class ComputerAgent {
     const policy: InputPolicy = {
       readOnly: task.readOnly,
       openedBefore: task.readOnly && task.clickNewWindows ? new Set(await this.desktop.visibleWindowIds()) : null,
-      searchFocused: false,
+      editWindow: task.readOnly ? (task.editWindow ?? null) : null,
+      typingIn: null,
     }
     let shot = await this.capture()
 
@@ -370,12 +381,10 @@ export class ComputerAgent {
         const count = call.name === 'double_click' ? 2 : call.name === 'triple_click' ? 3 : 1
         const p = pt(input.coordinate)
         if (readOnly && text) throw refused('clicks with modifier keys are not available')
-        const inSearch = readOnly
-          ? await this.readOnlyClick(p ?? (await this.desktop.cursorPosition()), policy.openedBefore)
-          : false
+        const typingIn = readOnly ? await this.readOnlyClick(p ?? (await this.desktop.cursorPosition()), policy) : null
         await this.pacer.beforeAction()
         await this.desktop.click(p?.[0], p?.[1], button, count, text)
-        policy.searchFocused = inSearch
+        policy.typingIn = typingIn
         return { kind: 'text', text: 'OK' }
       }
       case 'left_click_drag': {
@@ -417,7 +426,7 @@ export class ComputerAgent {
         if (text === undefined) throw new KakaoDesktopError('type needs text.', 'action_failed')
         if (readOnly) {
           if (/[\r\n]/.test(text)) throw refused('newlines are not allowed')
-          await this.assertSearchFocused(policy, 'typing')
+          await this.assertTypingTarget(policy, 'typing')
         }
         await this.pacer.beforeAction()
         await this.desktop.typeText(text)
@@ -436,7 +445,7 @@ export class ComputerAgent {
               `${text} is not a navigation key (Return/Enter can send a message; double-click a search result or chat row instead)`,
             )
           }
-          if (searchEdit) await this.assertSearchFocused(policy, text)
+          if (searchEdit) await this.assertTypingTarget(policy, text)
         }
         await this.pacer.beforeAction()
         if (call.name === 'key') await this.desktop.key(text, Number(input.repeat ?? 1))
@@ -455,10 +464,14 @@ export class ComputerAgent {
    * Where a read-only click may land, by the regions of its window (the *_PX constants):
    * the main window except its title bar, right edge and rail foot; any window's title bar;
    * and, in windows this task opened, everything but a chat window's bottom-row toolbar and
-   * Send button and its header buttons. A window it cannot identify or measure is refused.
-   * Returns whether the click lands in the main window's search band.
+   * Send button and its header buttons. In the task's edit window, everything below its title bar
+   * but its bottom row. A window it cannot identify or measure is refused. Returns where typing
+   * may go after the click: the main window's search band, the edit window, or nowhere.
    */
-  private async readOnlyClick(at: [number, number], openedBefore: ReadonlySet<string> | null): Promise<boolean> {
+  private async readOnlyClick(
+    at: [number, number],
+    { openedBefore, editWindow }: InputPolicy,
+  ): Promise<InputPolicy['typingIn']> {
     const win = await this.desktop.windowAt(at[0], at[1])
     if (win === null) throw refused('the window under the pointer cannot be identified')
     if (![win.x, win.y, win.width, win.height].every(Number.isFinite) || win.width <= 0 || win.height <= 0) {
@@ -468,20 +481,29 @@ export class ComputerAgent {
     const fromTop = at[1] - win.y
     const fromRight = win.x + win.width - at[0]
     const fromBottom = win.y + win.height - at[1]
+    if (editWindow !== null && win.id === editWindow && !isMainWindow(win)) {
+      if (fromTop < TITLE_BAR_PX) return null
+      if (fromBottom < BOTTOM_ROW_PX) {
+        throw refused(
+          `the bottom row of "${win.name}" holds its confirm and cancel buttons, which are not for this task`,
+        )
+      }
+      return 'edit'
+    }
     if (isMainWindow(win)) {
       if (fromTop < TITLE_BAR_PX)
         throw refused("the main window's title bar holds its close button, which hides KakaoTalk")
       if (fromLeft < RAIL_PX) {
         if (fromBottom < RAIL_FOOT_PX)
           throw refused('the foot of the left rail holds the notification switch and settings')
-        return false
+        return null
       }
       if (fromRight < ACTION_EDGE_PX) {
         throw refused('the right edge of the main window holds the add-friend and new-chat buttons')
       }
-      return fromTop < SEARCH_BAND_PX
+      return fromTop < SEARCH_BAND_PX ? 'search' : null
     }
-    if (fromTop < TITLE_BAR_PX) return false
+    if (fromTop < TITLE_BAR_PX) return null
     if (openedBefore === null || openedBefore.has(win.id)) {
       throw refused(
         `the click lands inside "${win.name}" below its title bar, where its message box and Send button are`,
@@ -495,7 +517,7 @@ export class ComputerAgent {
     if (fromTop < HEADER_PX && fromRight < HEADER_BUTTONS_PX) {
       throw refused(`the click lands on the header buttons of "${win.name}", where a chat window's call and menu are`)
     }
-    return false
+    return null
   }
 
   /**
@@ -512,16 +534,16 @@ export class ComputerAgent {
     )
   }
 
-  /** Typing and editing keys go only to the main window's search field, right after a click on it. */
-  private async assertSearchFocused(policy: InputPolicy, what: string): Promise<void> {
-    if (!policy.searchFocused) {
-      throw refused(`${what} only goes to the main window's search field: click the search field first`)
-    }
+  /**
+   * Typing and editing keys go only to the main window's search field, or to the task's edit
+   * window, right after a click there and while that window has focus.
+   */
+  private async assertTypingTarget(policy: InputPolicy, what: string): Promise<void> {
+    const field = policy.editWindow === null ? "the main window's search field" : 'the field this task names'
+    if (policy.typingIn === null) throw refused(`${what} only goes to ${field}: click it first`)
     const win = await this.desktop.activeWindow()
-    if (win !== null && isMainWindow(win)) return
-    throw refused(
-      `${what} only goes to the main KakaoTalk window's search field, but the focused window is ${win ? `"${win.name}"` : 'unknown'}`,
-    )
+    if (win !== null && (policy.typingIn === 'search' ? isMainWindow(win) : win.id === policy.editWindow)) return
+    throw refused(`${what} only goes to ${field}, but the focused window is ${win ? `"${win.name}"` : 'unknown'}`)
   }
 }
 

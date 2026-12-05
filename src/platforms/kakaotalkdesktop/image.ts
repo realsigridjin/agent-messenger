@@ -1,5 +1,7 @@
 import { PNG } from 'pngjs'
 
+import type { KakaoDesktopFrame } from './types'
+
 /**
  * Screenshot handling for the computer-use loop.
  *
@@ -126,6 +128,11 @@ export function toScreen(
   const x = Math.round(point[0] / scale)
   const y = Math.round(point[1] / scale)
   return [Math.max(0, Math.min(screen.width - 1, x)), Math.max(0, Math.min(screen.height - 1, y))]
+}
+
+/** A point the model reported in a task's screenshot, on the real screen of that task's frame. */
+export function framePoint(point: readonly number[], frame: KakaoDesktopFrame): [number, number] {
+  return toScreen([point[0]!, point[1]!], frame.scale, { width: frame.screenWidth, height: frame.screenHeight })
 }
 
 /**

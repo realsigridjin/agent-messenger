@@ -1,0 +1,217 @@
+import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { KakaoTalkDesktopClient } from './client'
+import { ComputerAgent } from './computer-agent'
+import type { DesktopWindow } from './controller'
+import { FileLock } from './lock'
+import { ActionPacer, SendLimiter } from './pacing'
+import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse } from './test-helpers'
+
+const finish = (result: unknown) => reply([toolUse('finish', { success: true, note: '', result }, null)])
+
+const dirs: string[] = []
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+function tempPath(name: string): string {
+  const dir = mkdtempSync(join(tmpdir(), 'kd-group-'))
+  dirs.push(dir)
+  return join(dir, name)
+}
+
+const roomy = { maxSendsPerHour: 10, maxSendsPerDay: 10, minSendGapMs: 0 }
+const TITLE = '홍길동, 김민지'
+/** The picker on the left, the new group's window on the right, the main window between and behind. */
+const PICKER: DesktopWindow = { id: '7', name: '대화상대 선택', x: 0, y: 0, width: 600, height: 1080 }
+const groupWindow = (name = TITLE): DesktopWindow => ({ id: '8', name, x: 1320, y: 0, width: 600, height: 1080 })
+
+function setup(replies: ReturnType<typeof finish>[], caps = roomy, lockPath = tempPath('desktop.lock')) {
+  const desktop = new FakeDesktop()
+  desktop.windows = [PICKER, groupWindow(), MAIN_WINDOW]
+  desktop.visible = [MAIN_WINDOW.id]
+  // The picker has focus once 일반채팅 is clicked, the group window once 확인 is.
+  desktop.active = [PICKER, groupWindow()]
+  const api = new ScriptedClient([...replies])
+  const agent = new ComputerAgent(api, desktop, {
+    pacer: new ActionPacer({ minActionGapMs: 0, jitterMs: 0 }, noSleep),
+    sleep: noSleep,
+  })
+  const limiter = new SendLimiter({ caps, path: tempPath('l.json') })
+  const lock = new FileLock(lockPath, { waitMs: 0, pollMs: 1, sleep: noSleep })
+  return { desktop, api, client: new KakaoTalkDesktopClient(agent, desktop, { limiter, lock, sleep: noSleep }) }
+}
+
+// Model coordinates are 2/3 of screen pixels (1280 / 1920).
+const button = finish({ new_chat_button: [600, 67] }) // (900, 101), in the main window
+const menu = finish({ label: '일반채팅', item: [600, 120] })
+const searched = (...friends: string[][]) =>
+  finish({
+    searches: [
+      ['길동', friends[0]!],
+      ['민지', friends[1]!],
+    ].map(([term, f]) => ({ term, friends: f })),
+  })
+const found = searched(['홍길동'], ['김민지'])
+const ticked = (selected = ['홍길동', '김민지']) => finish({ selected, confirm_button: [333, 700] }) // (500, 1050)
+const groupRead = (over: Record<string, unknown> = {}) =>
+  finish({
+    chat_title: TITLE,
+    member_count: 3,
+    members: ['김민지', '홍길동'],
+    input_box: [1067, 700], // (1601, 1050), in the group window
+    input_empty: true,
+    recent: [],
+    ...over,
+  })
+const opened = [button, menu, found, ticked(), groupRead()]
+const drafted = (draft: string) => finish({ draft })
+const posted = (text: string) => finish({ recent: [{ sender: 'me', text, time: null }], input_empty: true })
+
+const ops = (desktop: FakeDesktop) => desktop.calls.filter((c) => c.op !== 'screenshot')
+const typed = (desktop: FakeDesktop) => desktop.calls.some((c) => c.op === 'typeText' || c.op === 'key')
+const escapeOnly = (desktop: FakeDesktop) =>
+  desktop.calls.filter((c) => c.op === 'key' || c.op === 'typeText').map((c) => c.args[0])
+
+describe('createGroupChat', () => {
+  it('ticks the resolved friends, checks the new window and sends the first message through the send path', async () => {
+    const { client, desktop } = setup([...opened, drafted('다들 안녕'), posted('다들 안녕')])
+    expect(await client.createGroupChat(['길동님', '민지'], '다들 안녕')).toEqual({
+      chat: TITLE,
+      members: ['홍길동', '김민지'],
+      requested: ['길동님', '민지'],
+      dry_run: false,
+      text: '다들 안녕',
+      sent: true,
+      observed: '다들 안녕',
+    })
+    expect(ops(desktop)).toEqual([
+      { op: 'click', args: [900, 101, 'left', 1, undefined] }, // new chat button
+      { op: 'click', args: [900, 180, 'left', 1, undefined] }, // 일반채팅
+      { op: 'click', args: [500, 1050, 'left', 1, undefined] }, // 확인
+      { op: 'click', args: [1601, 1050, 'left', 1, undefined] },
+      { op: 'typeText', args: ['다들 안녕'] },
+      { op: 'click', args: [1601, 1050, 'left', 1, undefined] },
+      { op: 'key', args: ['Return', undefined] },
+    ])
+  })
+
+  it('closes the new window without typing on a dry run, even with the send caps used up', async () => {
+    const { client, desktop, api } = setup(opened, { ...roomy, maxSendsPerHour: 0 })
+    expect(await client.createGroupChat(['길동님', '민지'], '', { dryRun: true })).toMatchObject({
+      chat: TITLE,
+      members: ['홍길동', '김민지'],
+      dry_run: true,
+      sent: false,
+    })
+    expect(escapeOnly(desktop)).toEqual(['Escape'])
+    expect(api.requests).toHaveLength(5)
+  })
+
+  it('stops before ticking anyone when a member is no friend or could be several', async () => {
+    const cases = [
+      [searched(['홍길동'], []), 'not_found'],
+      [searched(['홍길동'], ['김민지', '이민지']), 'ambiguous'],
+    ] as const
+    for (const [search, code] of cases) {
+      const { client, desktop, api } = setup([button, menu, search])
+      desktop.active = [PICKER]
+      await expect(client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({ code })
+      // The picker was closed, nothing was ticked or confirmed, and no tick task ran.
+      expect(escapeOnly(desktop)).toEqual(['Escape'])
+      expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(2)
+      expect(api.requests).toHaveLength(3)
+    }
+  })
+
+  it('refuses fewer than 2, more than 10 or repeated members before any model call', async () => {
+    const eleven = Array.from({ length: 11 }, (_, i) => `친구${i}`)
+    for (const members of [['홍길동'], [], eleven, ['홍길동', ' 홍길동 '], ['홍길동', '']]) {
+      const { client, api } = setup([])
+      await expect(client.createGroupChat(members, 'x')).rejects.toMatchObject({ code: 'invalid_option' })
+      expect(api.requests).toHaveLength(0)
+    }
+    const empty = setup([])
+    await expect(empty.client.createGroupChat(['홍길동', '김민지'], ' ')).rejects.toMatchObject({
+      code: 'invalid_option',
+    })
+  })
+
+  it('refuses two names that resolve to the same friend, before ticking', async () => {
+    const { client, desktop, api } = setup([
+      button,
+      menu,
+      finish({
+        searches: [
+          { term: '길동', friends: ['홍길동'] },
+          { term: '홍길동', friends: ['홍길동'] },
+        ],
+      }),
+    ])
+    desktop.active = [PICKER]
+    await expect(client.createGroupChat(['길동님', '홍길동'], 'x')).rejects.toMatchObject({ code: 'invalid_option' })
+    expect(api.requests).toHaveLength(3)
+  })
+
+  it('does not click 확인 unless exactly the resolved friends are ticked', async () => {
+    const { client, desktop } = setup([button, menu, found, ticked(['홍길동', '김민지', '고길동'])])
+    desktop.active = [PICKER]
+    await expect(client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(2)
+    expect(escapeOnly(desktop)).toEqual(['Escape'])
+  })
+
+  it('refuses before typing when the new window is not a new group of exactly those friends', async () => {
+    const readings = [
+      groupRead({ chat_title: '홍길동' }), // the model read another title than X11 has
+      groupRead({ members: ['홍길동'] }),
+      groupRead({ member_count: 4 }),
+      groupRead({ recent: [{ sender: '홍길동', text: '안녕', time: null }] }),
+    ]
+    for (const reading of readings) {
+      const { client, desktop } = setup([button, menu, found, ticked(), reading])
+      await expect(client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({ code: 'task_failed' })
+      expect(escapeOnly(desktop)).toEqual(['Escape'])
+    }
+    // The X11 title names someone else, though the model read that same title.
+    const other = setup([button, menu, found, ticked(), groupRead({ chat_title: '홍길동, 고길동' })])
+    other.desktop.windows = [PICKER, groupWindow('홍길동, 고길동'), MAIN_WINDOW]
+    other.desktop.active = [PICKER, groupWindow('홍길동, 고길동')]
+    await expect(other.client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({
+      message: expect.stringContaining('Nothing was typed'),
+    })
+    expect(escapeOnly(other.desktop)).toEqual(['Escape'])
+  })
+
+  it('refuses when the window that has focus after 확인 is not a new one', async () => {
+    const { client, desktop } = setup([button, menu, found, ticked()])
+    desktop.active = [PICKER, MAIN_WINDOW]
+    await expect(client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(typed(desktop)).toBe(false)
+  })
+
+  it('counts against the send caps: refused at a cap before any model call, and the send uses a slot', async () => {
+    const capped = setup([], { ...roomy, maxSendsPerHour: 0 })
+    await expect(capped.client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({
+      code: 'rate_limited',
+    })
+    expect(capped.api.requests).toHaveLength(0)
+
+    const { client } = setup([...opened, drafted('x'), posted('x')], { ...roomy, maxSendsPerHour: 1 })
+    expect((await client.createGroupChat(['길동님', '민지'], 'x')).sent).toBe(true)
+    await expect(client.sendMessage('홍길동', 'y')).rejects.toMatchObject({ code: 'rate_limited' })
+  })
+
+  it('waits for the desktop lock even on a dry run', async () => {
+    const lockPath = tempPath('desktop.lock')
+    const release = await new FileLock(lockPath, { waitMs: 0, pollMs: 1, sleep: noSleep }).acquire()
+    const { client, api } = setup(opened, roomy, lockPath)
+    await expect(client.createGroupChat(['길동님', '민지'], '', { dryRun: true })).rejects.toMatchObject({
+      code: 'busy',
+    })
+    expect(api.requests).toHaveLength(0)
+    release()
+  })
+})

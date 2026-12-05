@@ -2,6 +2,7 @@ import { Command } from 'commander'
 
 import { handleError } from '@/shared/utils/error-handler'
 import { formatOutput } from '@/shared/utils/output'
+import { warn } from '@/shared/utils/stderr'
 
 import { KakaoDesktopError } from '../types'
 import { createClient, parsePositiveInt, withUsage, type CommonOptions } from './shared'
@@ -28,18 +29,66 @@ async function listAction(
   }
 }
 
+async function createAction(
+  options: CommonOptions & { member: string[]; text?: string; dryRun?: boolean; yes?: boolean },
+): Promise<void> {
+  try {
+    const dryRun = options.dryRun === true
+    if (!dryRun && options.text === undefined) {
+      throw new KakaoDesktopError(
+        '--text is required: the group chat is created only when its first message is sent. Use --dry-run to check the members without creating anything.',
+        'invalid_option',
+      )
+    }
+    if (!dryRun && !options.yes) {
+      throw new KakaoDesktopError(
+        'Creating a group chat posts its first message from a real KakaoTalk account. Re-run with --yes after checking the members and text.',
+        'confirmation_required',
+      )
+    }
+    const client = createClient(options)
+    const result = await client.createGroupChat(options.member, options.text ?? '', { dryRun })
+    console.log(formatOutput(withUsage(client, result, options.verbose), options.pretty))
+    if (result.unconfirmed) warn(result.unconfirmed)
+    process.exit(result.sent || result.dry_run ? 0 : 2)
+  } catch (error) {
+    handleError(error as Error)
+  }
+}
+
+const common = (cmd: Command) =>
+  cmd
+    .option('--display <display>', 'X display (default $KAKAOTALK_DESKTOP_DISPLAY or :99, never $DISPLAY)')
+    .option('--model <model>', 'Claude model (default claude-haiku-5-5)')
+    .option('--max-steps <n>', 'max model steps per task', '20')
+    .option('--verbose', 'log actions and token usage to stderr')
+    .option('--pretty', 'pretty-print JSON')
+
 export const chatCommand = new Command('chat')
   .description('Chats on the KakaoTalk desktop app')
   .addCommand(
-    new Command('list')
-      .description('List chats from the Chats tab (read-only; nothing is marked read)')
-      .option('--limit <n>', 'max chats', '20')
-      .option('--unread', 'only chats with an unread badge (not with --query)')
-      .option('--query <text>', "rows the list's search shows for this text (finds chats far down the list)")
-      .option('--display <display>', 'X display (default $KAKAOTALK_DESKTOP_DISPLAY or :99, never $DISPLAY)')
-      .option('--model <model>', 'Claude model (default claude-haiku-5-5)')
-      .option('--max-steps <n>', 'max model steps per task', '20')
-      .option('--verbose', 'log actions and token usage to stderr')
-      .option('--pretty', 'pretty-print JSON')
-      .action(listAction),
+    common(
+      new Command('list')
+        .description('List chats from the Chats tab (read-only; nothing is marked read)')
+        .option('--limit <n>', 'max chats', '20')
+        .option('--unread', 'only chats with an unread badge (not with --query)')
+        .option('--query <text>', "rows the list's search shows for this text (finds chats far down the list)"),
+    ).action(listAction),
+  )
+  .addCommand(
+    common(
+      new Command('create')
+        .description(
+          'Create a group chat with 2-10 friends and send its first message, which is what creates it (rate-limited; needs --yes)',
+        )
+        .option(
+          '--member <name>',
+          'friend to invite (repeat for each); a name with 님 or a given name works when it matches one friend',
+          (name: string, all: string[]) => [...all, name],
+          [] as string[],
+        )
+        .option('--text <text>', 'first message (required unless --dry-run)')
+        .option('--dry-run', 'open the new chat window, check it and close it without typing: nothing is created')
+        .option('--yes', 'confirm creating the chat and sending from the real account'),
+    ).action(createAction),
   )

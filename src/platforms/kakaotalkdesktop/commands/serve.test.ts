@@ -48,6 +48,19 @@ function fakeClient(log: string[], delay = 0) {
       if (chat === 'unseen') return { chat, text, sent: false, observed: null, unconfirmed: 'look at the chat' }
       return { chat: resolve(chat), ...requested(target), text, sent: true, observed: text }
     },
+    async createGroupChat(members: readonly string[], text: string, opts: { dryRun?: boolean } = {}) {
+      log.push(`group:${members.join('+')}:${text}:${opts.dryRun === true ? 'dry' : 'real'}`)
+      const resolved = members.map(resolve)
+      const made = {
+        chat: resolved.join(', '),
+        members: resolved,
+        requested: [...members],
+        dry_run: opts.dryRun === true,
+      }
+      if (opts.dryRun) return { ...made, text, sent: false, observed: null }
+      if (text === 'unseen') return { ...made, text, sent: false, observed: null, unconfirmed: 'look at the chat' }
+      return { ...made, text, sent: true, observed: text }
+    },
     async readChat(target: ChatTarget, limit: number) {
       const chat = typeof target === 'string' ? target : '(self)'
       log.push(`read:${chat}:${limit}`)
@@ -181,6 +194,48 @@ describe('createReadApi', () => {
     const missing = await api(post('/send', { chat: 'nobody', text: 'hi' }))
     expect(missing.status).toBe(404)
     expect((await missing.json()).code).toBe('not_found')
+  })
+
+  it('creates a group only when sending is enabled, but allows a dry run without it', async () => {
+    const log: string[] = []
+    const off = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    const refused = await off(post('/group', { members: ['길동님', '김민지'], text: 'hi' }))
+    expect(refused.status).toBe(403)
+    const dry = await off(post('/group', { members: ['길동님', '김민지'], dryRun: true }))
+    expect(dry.status).toBe(200)
+    expect((await dry.json()).data).toMatchObject({ chat: '홍길동, 김민지', dry_run: true, sent: false })
+    expect(log).toEqual(['group:길동님+김민지::dry'])
+  })
+
+  it('answers a group like a send and stores its first message under the new chat', async () => {
+    const log: string[] = []
+    const inbox = tempInbox()
+    const api = createReadApi({
+      token: TOKEN,
+      createClient: fakeClient(log),
+      allowSend: true,
+      maxTextLength: 10,
+      inbox,
+    })
+    const ok = await api(post('/group', { members: ['길동님', '김민지'], text: 'hi' }))
+    expect(ok.status).toBe(200)
+    expect((await ok.json()).data).toMatchObject({ chat: '홍길동, 김민지', members: ['홍길동', '김민지'], sent: true })
+    expect(inbox.ledger('홍길동, 김민지').messages).toMatchObject([{ sender: 'me', text: 'hi' }])
+    expect((await api(post('/group', { members: ['길동님', '김민지'], text: 'unseen' }))).status).toBe(409)
+    expect((await api(post('/group', { members: ['nobody', '김민지'], text: 'hi' }))).status).toBe(404)
+    for (const body of [
+      { members: '홍길동', text: 'hi' },
+      { members: ['홍길동', 3], text: 'hi' },
+      { members: ['홍길동', '김민지'] },
+      { members: ['홍길동', '김민지'], text: 'x'.repeat(11) },
+    ]) {
+      expect((await api(post('/group', body))).status).toBe(400)
+    }
+    expect(log).toEqual([
+      'group:길동님+김민지:hi:real',
+      'group:길동님+김민지:unseen:real',
+      'group:nobody+김민지:hi:real',
+    ])
   })
 
   it('caps the default ledger limit at maxLimit', async () => {
