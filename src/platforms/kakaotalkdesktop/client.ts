@@ -48,7 +48,11 @@ const chatParser = z.object({
 const messageSchema = {
   type: 'object',
   properties: {
-    sender: { type: 'string', description: '"me" for bubbles on the right side, otherwise the sender name shown.' },
+    sender: {
+      type: 'string',
+      description:
+        "\"me\" for every bubble on the right side of the chat window: those are the account's own messages, usually yellow, with no name or profile picture next to them. Never write the chat's or a friend's name for a right-side bubble. For a bubble on the left, the sender name shown above it.",
+    },
     text: {
       type: 'string',
       description:
@@ -69,7 +73,7 @@ const composerSchema = {
   recent: {
     type: 'array',
     items: messageSchema,
-    description: `The last ${RECENT_BUBBLES} message bubbles in the chat, oldest first (fewer if the chat has fewer).`,
+    description: `The last ${RECENT_BUBBLES} message bubbles in the chat, oldest first (fewer if the chat has fewer). Only bubbles: leave out centered notices such as a date line or an invitation notice.`,
   },
   input_empty: { type: 'boolean', description: 'Whether the message input box is empty.' },
 }
@@ -365,10 +369,10 @@ export class KakaoTalkDesktopClient {
       }
     }
     const last = after.recent.at(-1)
-    const observed = last?.sender === 'me' ? last.text : null
-    if (after.input_empty && confirmsNewBubble(text, open.result.recent, after.recent)) {
-      return { chat: target.name, text, sent: true, observed }
-    }
+    const sent = after.input_empty && confirmsNewBubble(text, open.result.recent, after.recent)
+    // The bubble that confirms the send is this account's, whatever sender the model read on it.
+    const observed = last !== undefined && (sent || last.sender === 'me') ? last.text : null
+    if (sent) return { chat: target.name, text, sent: true, observed }
     return {
       chat: target.name,
       text,
@@ -457,18 +461,19 @@ export class KakaoTalkDesktopClient {
 }
 
 /**
- * True when the chat gained one bubble, ours with this text: the bubbles before it are the
- * last ones seen before sending, so an old identical bubble never counts as the new one. The
- * two lists are separate readings of the screen, so bubbles are compared the way the ledger
- * compares previews (samePreview: a letter misread, emoji as boxes, a cut-off long bubble), and
- * the model may report fewer bubbles the second time. At least one earlier bubble must line up
- * unless the chat was empty.
+ * True when the chat gained one bubble with this text: the bubbles before it are the last ones
+ * seen before sending, so an old identical bubble never counts as the new one. The two lists are
+ * separate readings of the screen, so bubbles are compared the way the ledger compares previews
+ * (samePreview: a letter misread, emoji as boxes, a cut-off long bubble), and the model may
+ * report fewer bubbles the second time. At least one earlier bubble must line up unless the chat
+ * was empty. The new bubble's sender is not checked: the model has read the account's own bubble
+ * as sent by the chat's name, and a new bubble with exactly this text, right after Enter, is ours.
  */
 export function confirmsNewBubble(text: string, before: KakaoDesktopMessage[], after: KakaoDesktopMessage[]): boolean {
   const prior = before.slice(-RECENT_BUBBLES)
   const now = after.slice(-RECENT_BUBBLES)
   const last = now.at(-1)
-  if (last === undefined || last.sender !== 'me' || !sameText(text, last.text)) return false
+  if (last === undefined || !sameText(text, last.text)) return false
   const earlier = now.slice(0, -1)
   if (earlier.length === 0 && prior.length > 0) return false
   // A reading that is itself the end of the earlier one is what an unchanged chat looks like, as
@@ -481,8 +486,12 @@ function endsWith(list: KakaoDesktopMessage[], tail: KakaoDesktopMessage[]): boo
   return start >= 0 && tail.every((m, i) => sameBubble(m, list[start + i]!))
 }
 
+/**
+ * Two readings of one bubble. The account's own bubble is read as "me" one time and under the
+ * chat's name another, so "me" against a name compares by text alone; two names must match.
+ */
 function sameBubble(a: KakaoDesktopMessage, b: KakaoDesktopMessage): boolean {
-  const sender = a.sender === 'me' || b.sender === 'me' ? a.sender === b.sender : samePreview(a.sender, b.sender)
+  const sender = a.sender === 'me' || b.sender === 'me' || samePreview(a.sender, b.sender)
   return sender && samePreview(a.text, b.text)
 }
 

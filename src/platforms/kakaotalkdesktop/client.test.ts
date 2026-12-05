@@ -369,6 +369,28 @@ describe('KakaoTalkDesktopClient', () => {
     expect((await alone.client.sendMessage(CHAT, '좋아요')).sent).toBe(false)
   })
 
+  it('confirms a new bubble with the text even when the model read it as sent by the chat', async () => {
+    const asChat = (text: string) => ({ sender: CHAT, text, time: null })
+    const { client } = setup([opened, drafted('지금 출발해요'), after(A, asChat('지금 출발해요'))])
+    expect(await client.sendMessage(CHAT, '지금 출발해요')).toMatchObject({ sent: true, observed: '지금 출발해요' })
+    // Every bubble of the second reading flipped from "me" to the chat's name: still lined up.
+    const flipped = setup([
+      openedAs(CHAT, false, [A, mine('네 알겠어요')]),
+      drafted('지금 출발해요'),
+      after(A, asChat('네 알겠어요'), asChat('지금 출발해요')),
+    ])
+    expect((await flipped.client.sendMessage(CHAT, '지금 출발해요')).sent).toBe(true)
+    // An unchanged chat of identical copies, its old bubbles now read under the chat's name, is still not a new one.
+    const unchanged = setup([
+      openedAs(CHAT, false, [mine('네'), mine('네')]),
+      drafted('네'),
+      after(asChat('네'), asChat('네')),
+    ])
+    expect((await unchanged.client.sendMessage(CHAT, '네')).sent).toBe(false)
+    const other = setup([opened, drafted('지금 출발해요'), after(A, asChat('조금 늦어요'))])
+    expect(await other.client.sendMessage(CHAT, '지금 출발해요')).toMatchObject({ sent: false, observed: null })
+  })
+
   it('confirms a new bubble even when it repeats the previous one', async () => {
     const { client } = setup([openedAs(CHAT, false, [A, mine('네')]), drafted('네'), after(A, mine('네'), mine('네'))])
     expect((await client.sendMessage(CHAT, '네')).sent).toBe(true)
