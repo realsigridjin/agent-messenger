@@ -310,8 +310,9 @@ export class KakaoTalkDesktopClient {
    * name) and post `text` as its first message: KakaoTalk creates the room on the server only
    * when that message is sent. The friend picker flow and the checks on the new window are in
    * openGroup; the text then goes through the same guarded paste and Enter as sendMessage, under
-   * the same caps. With `dryRun` the new window is closed before anything is typed, so no room
-   * is created, and the result says which friends and window it would have used.
+   * the same caps. With `dryRun` the new window is closed before anything is typed, or the
+   * 그룹채팅방 정보 설정 dialog some app versions show first is cancelled, so no room is created, and
+   * the result says which friends and window (or default group name) it would have used.
    */
   async createGroupChat(
     members: readonly string[],
@@ -330,13 +331,29 @@ export class KakaoTalkDesktopClient {
       this.limiter.check()
     }
     return this.lock.withLock(async () => {
-      const group = await openGroup(this.driver, requested)
-      const made = { chat: group.window.name, members: group.members, requested, dry_run: dryRun }
-      if (dryRun) {
-        await closeWindow(this.desktop, group.window)
-        return { ...made, text, sent: false, observed: null }
+      const group = await openGroup(this.driver, requested, dryRun)
+      const named = group.defaultName === null ? {} : { default_name: group.defaultName }
+      switch (group.kind) {
+        case 'cancelled':
+          return {
+            chat: group.defaultName,
+            members: group.members,
+            requested,
+            dry_run: true,
+            ...named,
+            text,
+            sent: false,
+            observed: null,
+          }
+        case 'window': {
+          const made = { chat: group.window.name, members: group.members, requested, dry_run: dryRun, ...named }
+          if (dryRun) {
+            await closeWindow(this.desktop, group.window)
+            return { ...made, text, sent: false, observed: null }
+          }
+          return { ...(await this.deliver(group.window, group.composer, text)), ...made }
+        }
       }
-      return { ...(await this.deliver(group.window, group.composer, text)), ...made }
     })
   }
 

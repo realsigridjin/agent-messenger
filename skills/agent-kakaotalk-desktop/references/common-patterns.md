@@ -127,7 +127,7 @@ KakaoTalk creates a group room only when its first message is sent, so creating 
 
 1. From the Chats tab's new chat button the CLI opens **일반채팅** (never 오픈채팅).
 2. In the friend picker, each member is searched and resolved like a chat name, among friends only. Every name is resolved before anyone is ticked; a name that matches no friend or several stops with `not_found` or `ambiguous`.
-3. The model ticks exactly those friends. The CLI clicks 확인 only when the ticked names match.
+3. The model ticks exactly those friends. The CLI clicks 확인 only when the ticked names match. If the app then shows the **그룹채팅방 정보 설정** dialog in the main window, the CLI clicks its 취소 on a dry run (returning the proposed name as `default_name`) or, with the name left empty, its 확인, and the new window must then open or nothing is typed.
 4. The new window must be new and focused, its title and the model's reading must name exactly those friends, its member count must be theirs plus you, and it must have no messages. Otherwise it is closed and nothing is typed.
 5. The first message goes through the same checks as Pattern 5 and counts against the same caps.
 

@@ -2,10 +2,19 @@ import { z } from 'zod'
 
 import { isMainWindow, type AgentTask } from './computer-agent'
 import type { DesktopController, DesktopWindow } from './controller'
+import { clickDialog, groupDialog } from './group-dialog'
 import { framePoint } from './image'
 import { resolveName, sameChat, withoutHonorific } from './names'
 import type { Sleep } from './pacing'
-import { composerParser, composerSchema, pointParser, pointSchema, RECENT_BUBBLES, type ComposerView } from './schemas'
+import {
+  composerParser,
+  composerSchema,
+  objectOf,
+  pointParser,
+  pointSchema,
+  RECENT_BUBBLES,
+  type ComposerView,
+} from './schemas'
 import { KakaoDesktopError, type KakaoDesktopRunResult } from './types'
 
 /** One friend is the 1:1 chat, so a group invites at least two. */
@@ -19,13 +28,15 @@ export interface GroupDriver {
   readonly sleep: Sleep
 }
 
-/** The new group's chat window after its checks, and what the send path needs from it. */
-export interface OpenedGroup {
-  window: DesktopWindow
-  /** The friends ticked, by the names the picker showed. */
-  members: string[]
-  composer: ComposerView
-}
+/**
+ * Where openGroup left the new group: its chat window after the checks, with what the send path
+ * needs from it, or, on a dry run that met the 그룹채팅방 정보 설정 dialog, nothing open after 취소.
+ * `members` are the friends ticked, by the names the picker showed; `defaultName` is the group
+ * name that dialog proposed, or null when the app opened the chat window without it.
+ */
+export type OpenedGroup =
+  | { kind: 'window'; window: DesktopWindow; members: string[]; composer: ComposerView; defaultName: string | null }
+  | { kind: 'cancelled'; members: string[]; defaultName: string }
 
 const invalid = (message: string) => new KakaoDesktopError(message, 'invalid_option')
 const failed = (message: string) => new KakaoDesktopError(message, 'task_failed')
@@ -63,9 +74,15 @@ const chatListStep =
  * anything is ticked. The window that opens must be new and focused, its X11 title and the model's
  * reading must name exactly those friends, its member count must be theirs plus you, and it must
  * have no messages; otherwise it is closed before anything is typed. Nothing here is typed into a
- * chat, so no room exists on the server yet.
+ * chat, so no room exists on the server yet. Some app versions first show the 그룹채팅방 정보 설정
+ * dialog in the main window (see groupDialog): a dry run cancels it there, a real run confirms it
+ * with the name left empty and then needs that same new window.
  */
-export async function openGroup(driver: GroupDriver, requested: readonly string[]): Promise<OpenedGroup> {
+export async function openGroup(
+  driver: GroupDriver,
+  requested: readonly string[],
+  dryRun: boolean,
+): Promise<OpenedGroup> {
   const { desktop, sleep } = driver
   const button = await driver.run({
     instruction: `${chatListStep} Do not click the new chat button yourself: report the center of the new chat button, the speech-bubble icon with a plus at the top right of the chat list, next to the magnifier icon.`,
@@ -108,9 +125,39 @@ export async function openGroup(driver: GroupDriver, requested: readonly string[
     throw error
   }
   await sleep(1500)
-  const win = await desktop.activeWindow()
-  if (win === null || before.has(win.id) || win.id === picker.id || isMainWindow(win)) {
-    throw failed('No new chat window has focus after 확인 was clicked in the friend picker.')
+  const isNew = (w: DesktopWindow | null): w is DesktopWindow =>
+    w !== null && !before.has(w.id) && w.id !== picker.id && !isMainWindow(w)
+  let win = await desktop.activeWindow()
+  let defaultName: string | null = null
+  if (!isNew(win)) {
+    const dialog = await groupDialog(driver)
+    if (!dialog.shown) throw failed('No new chat window has focus after 확인 was clicked in the friend picker.')
+    defaultName = dialog.placeholder
+    if (dryRun) {
+      await clickDialog(driver, main, dialog.cancel)
+      await sleep(1000)
+      const opened = (await desktop.visibleWindowIds()).filter((id) => !before.has(id) && id !== picker.id)
+      if ((await groupDialog(driver)).shown) {
+        throw failed('The 그룹채팅방 정보 설정 dialog is still showing after 취소 was clicked.')
+      }
+      if (opened.length > 0) {
+        throw failed('A new window opened after 취소 in the 그룹채팅방 정보 설정 dialog. Nothing was typed into it.')
+      }
+      return { kind: 'cancelled', members, defaultName }
+    }
+    if (!dialog.nameEmpty) {
+      throw failed(
+        'The name field of the 그룹채팅방 정보 설정 dialog is not empty, so 확인 was not clicked; the dialog is still open.',
+      )
+    }
+    await clickDialog(driver, main, dialog.confirm)
+    await sleep(1500)
+    win = await desktop.activeWindow()
+    if (!isNew(win)) {
+      throw failed(
+        'No new chat window has focus after 확인 was clicked in the 그룹채팅방 정보 설정 dialog. Nothing was typed.',
+      )
+    }
   }
   const seen = await driver.run({
     instruction: `A chat window for a new group chat should be open and focused, titled "${win.name}". Do not type anything or click inside it. Report the chat name exactly as the window shows it, without the member count; the member count shown next to it; the names of the friends in the chat other than you (for a group without a name of its own, the names its title lists); the center of the message input box at the bottom; whether it is empty; and the last ${RECENT_BUBBLES} message bubbles (none in a new chat).`,
@@ -134,7 +181,7 @@ export async function openGroup(driver: GroupDriver, requested: readonly string[
     await closeWindow(desktop, win)
     throw failed(`Refusing to type: ${mismatch}. Nothing was typed, so no group was created.`)
   }
-  return { window: win, members, composer: { ...seen.result, frame: seen.frame } }
+  return { kind: 'window', window: win, members, composer: { ...seen.result, frame: seen.frame }, defaultName }
 }
 
 /**
@@ -218,8 +265,4 @@ function groupMismatch(win: DesktopWindow, seen: GroupWindowReading, members: st
 export async function closeWindow(desktop: DesktopController, win: DesktopWindow): Promise<void> {
   const now = await desktop.activeWindow()
   if (now !== null && now.id === win.id && !isMainWindow(now)) await desktop.key('Escape')
-}
-
-function objectOf(properties: Record<string, unknown>) {
-  return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false }
 }

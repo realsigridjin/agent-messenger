@@ -100,13 +100,18 @@ export interface KakaoDesktopSendResult {
 
 /** What creating a group chat did (see KakaoTalkDesktopClient.createGroupChat). */
 export interface KakaoDesktopGroupResult {
-  /** The new group's chat window title, which names its members until someone renames it. */
+  /**
+   * The new group's chat window title, which names its members until someone renames it; on a dry
+   * run that cancelled the 그룹채팅방 정보 설정 dialog, the default name that dialog proposed.
+   */
   chat: string
+  /** The default group name the 그룹채팅방 정보 설정 dialog proposed, when the app showed that dialog. */
+  default_name?: string
   /** The friends invited, by the names the picker showed. */
   members: string[]
   /** The member names as given. */
   requested: string[]
-  /** True when the window was closed before anything was typed, so no room was created. */
+  /** True when the window was closed (or the dialog cancelled) before anything was typed, so no room was created. */
   dry_run: boolean
   text: string
   /** True only when the first message's bubble was seen after Enter; never on a dry run. */

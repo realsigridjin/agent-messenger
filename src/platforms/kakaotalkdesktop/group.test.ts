@@ -67,6 +67,27 @@ const groupRead = (over: Record<string, unknown> = {}) =>
     ...over,
   })
 const opened = [button, menu, found, ticked(), groupRead()]
+/** The 그룹채팅방 정보 설정 dialog, drawn inside the main window right of the picker. */
+const dialog = (over: Record<string, unknown> = {}) =>
+  finish({
+    dialog_shown: true,
+    name_placeholder: TITLE,
+    name_empty: true,
+    confirm_label: '확인',
+    confirm_button: [640, 460], // (960, 690)
+    cancel_label: '취소',
+    cancel_button: [700, 460], // (1050, 690)
+    ...over,
+  })
+const noDialog = dialog({
+  dialog_shown: false,
+  name_placeholder: '',
+  confirm_label: '',
+  confirm_button: [0, 0],
+  cancel_label: '',
+  cancel_button: [0, 0],
+})
+const clicks = (desktop: FakeDesktop) => desktop.calls.filter((c) => c.op === 'click').map((c) => c.args.slice(0, 2))
 const drafted = (draft: string) => finish({ draft })
 const posted = (text: string) => finish({ recent: [{ sender: 'me', text, time: null }], input_empty: true })
 
@@ -186,10 +207,101 @@ describe('createGroupChat', () => {
   })
 
   it('refuses when the window that has focus after 확인 is not a new one', async () => {
-    const { client, desktop } = setup([button, menu, found, ticked()])
+    const { client, desktop } = setup([button, menu, found, ticked(), noDialog])
     desktop.active = [PICKER, MAIN_WINDOW]
-    await expect(client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    // No new window and no 그룹채팅방 정보 설정 dialog either.
+    await expect(client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({
+      code: 'task_failed',
+      message: expect.stringContaining('No new chat window has focus'),
+    })
     expect(typed(desktop)).toBe(false)
+  })
+
+  it('cancels the 그룹채팅방 정보 설정 dialog on a dry run and reports its default name', async () => {
+    const { client, desktop, api } = setup([button, menu, found, ticked(), dialog(), noDialog])
+    desktop.active = [PICKER, MAIN_WINDOW]
+    expect(await client.createGroupChat(['길동님', '민지'], '', { dryRun: true })).toEqual({
+      chat: TITLE,
+      default_name: TITLE,
+      members: ['홍길동', '김민지'],
+      requested: ['길동님', '민지'],
+      dry_run: true,
+      text: '',
+      sent: false,
+      observed: null,
+    })
+    // New chat button, 일반채팅, the picker's 확인, then the dialog's 취소; nothing typed.
+    expect(clicks(desktop)).toEqual([
+      [900, 101],
+      [900, 180],
+      [500, 1050],
+      [1050, 690],
+    ])
+    expect(typed(desktop)).toBe(false)
+    expect(api.requests).toHaveLength(6)
+  })
+
+  it('confirms the 그룹채팅방 정보 설정 dialog with the name left empty, then checks the new window and sends', async () => {
+    const { client, desktop } = setup([
+      button,
+      menu,
+      found,
+      ticked(),
+      dialog(),
+      groupRead(),
+      drafted('안녕'),
+      posted('안녕'),
+    ])
+    desktop.active = [PICKER, MAIN_WINDOW, groupWindow()]
+    expect(await client.createGroupChat(['길동님', '민지'], '안녕')).toMatchObject({
+      chat: TITLE,
+      default_name: TITLE,
+      sent: true,
+    })
+    expect(ops(desktop).slice(2, 5)).toEqual([
+      { op: 'click', args: [500, 1050, 'left', 1, undefined] }, // the picker's 확인
+      { op: 'click', args: [960, 690, 'left', 1, undefined] }, // the dialog's 확인
+      { op: 'click', args: [1601, 1050, 'left', 1, undefined] }, // the new window's input box
+    ])
+  })
+
+  it('clicks nothing in the dialog when the reported button is mislabeled, outside the main window or the name is set', async () => {
+    const cases = [
+      [dialog({ cancel_label: '확인' }), true],
+      [dialog({ confirm_label: '취소' }), false],
+      [dialog({ confirm_button: [200, 460] }), false], // (300, 690) is in the picker
+      [dialog({ name_empty: false }), false],
+    ] as const
+    for (const [reading, dryRun] of cases) {
+      const { client, desktop } = setup([button, menu, found, ticked(), reading])
+      desktop.active = [PICKER, MAIN_WINDOW]
+      await expect(client.createGroupChat(['길동님', '민지'], 'x', { dryRun })).rejects.toMatchObject({
+        code: 'task_failed',
+      })
+      expect(clicks(desktop)).toHaveLength(3)
+      expect(typed(desktop)).toBe(false)
+    }
+  })
+
+  it('fails closed when the dialog does not end as expected', async () => {
+    // 확인 opened no new window: nothing is typed.
+    const real = setup([button, menu, found, ticked(), dialog()])
+    real.desktop.active = [PICKER, MAIN_WINDOW, MAIN_WINDOW]
+    await expect(real.client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    expect(clicks(real.desktop)).toHaveLength(4)
+    expect(typed(real.desktop)).toBe(false)
+    // After 취소 the dialog is still showing, or a new window opened.
+    const still = setup([button, menu, found, ticked(), dialog(), dialog()])
+    const popped = setup([button, menu, found, ticked(), dialog(), noDialog])
+    const visible = [[MAIN_WINDOW.id], [MAIN_WINDOW.id, groupWindow().id]] // before the flow, then after 취소
+    popped.desktop.visibleWindowIds = async () => (visible.length > 1 ? visible.shift()! : visible[0]!)
+    for (const { client, desktop } of [still, popped]) {
+      desktop.active = [PICKER, MAIN_WINDOW]
+      await expect(client.createGroupChat(['길동님', '민지'], '', { dryRun: true })).rejects.toMatchObject({
+        code: 'task_failed',
+      })
+      expect(typed(desktop)).toBe(false)
+    }
   })
 
   it('counts against the send caps: refused at a cap before any model call, and the send uses a slot', async () => {

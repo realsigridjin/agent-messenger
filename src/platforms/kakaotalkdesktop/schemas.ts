@@ -39,6 +39,11 @@ export const composerSchema = {
 
 export const composerParser = z.object({ recent: z.array(messageParser), input_empty: z.boolean() })
 
+/** A strict JSON Schema object: every property required, nothing else allowed. */
+export function objectOf(properties: Record<string, unknown>) {
+  return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false }
+}
+
 export const pointSchema = { type: 'array', items: { type: 'integer' }, description: '[x, y] in screenshot pixels' }
 export const pointParser = z.array(z.number()).length(2)
 
