@@ -44,13 +44,20 @@ const TREE = `xwininfo: Window id: 0x1e3 (the root window) (has no name)
            0xc00010 (has no name): ()  392x600+0+40  +444+119
 `
 
-function x11(pointerWindow: () => string, clientList = '_NET_CLIENT_LIST = window id # 0xc00004\n'): Exec {
+/** The X tools on TREE; `focused` is what `xdotool getactivewindow` prints, and none when empty. */
+function x11(
+  pointerWindow: () => string,
+  clientList = '_NET_CLIENT_LIST = window id # 0xc00004\n',
+  focused = '',
+): Exec {
   return async (cmd, args) => {
     const ok = (s: string) => ({ code: 0, stdout: Buffer.from(s), stderr: '' })
     if (cmd === 'xwininfo') return ok(TREE)
     if (cmd === 'xprop' && args[0] === '-root') return ok(clientList)
     if (cmd === 'xprop') return ok('_NET_FRAME_EXTENTS = 1, 1, 21, 1\n')
-    if (args[0] === 'getactivewindow') return { code: 1, stdout: Buffer.from(''), stderr: '' }
+    if (args[0] === 'getactivewindow')
+      return focused ? ok(`${focused}\n`) : { code: 1, stdout: Buffer.from(''), stderr: '' }
+    if (args[0] === 'search') return ok('12582928\n2097185\n12582916\n14680065\n') // child, frame, client, popup
     if (args[0] === 'mousemove') return ok(`X=5\nY=6\nSCREEN=0\nWINDOW=${pointerWindow()}\n`)
     if (args[0] === 'getwindowname') return ok('카카오톡\n')
     if (args[0] === 'getwindowgeometry') return ok('WINDOW=12582916\nX=444\nY=79\nWIDTH=392\nHEIGHT=642\nSCREEN=0\n')
@@ -158,10 +165,34 @@ describe('X11Controller', () => {
     expect(await new X11Controller(':1', unmanaged).windowAt(500, 400)).toBeNull()
   })
 
-  it('lists visible windows, and none when xdotool finds nothing', async () => {
-    const found: Exec = async () => ({ code: 0, stdout: Buffer.from('4194307\n4194310\n'), stderr: '' })
-    expect(await new X11Controller(':1', found).visibleWindowIds()).toEqual(['4194307', '4194310'])
-    const none: Exec = async () => ({ code: 1, stdout: Buffer.from(''), stderr: '' })
+  it('names the focused window as windowAt does, when focus is on a child window, the frame or the client', async () => {
+    const main = { id: '12582916', name: '카카오톡', x: 443, y: 58, width: 394, height: 664 }
+    for (const focused of ['12582928', '2097185', '12582916']) {
+      const desktop = new X11Controller(
+        ':1',
+        x11(() => focused, undefined, focused),
+      )
+      expect(await desktop.activeWindow()).toEqual(main)
+      expect(await desktop.activeWindow()).toEqual(await desktop.windowAt(500, 400))
+    }
+    expect(
+      await new X11Controller(
+        ':1',
+        x11(() => '', undefined, '14680065'),
+      ).activeWindow(),
+    ).toBeNull()
+  })
+
+  it('lists the visible windows the window manager lists, by the ids windowAt gives, and none when xdotool finds nothing', async () => {
+    expect(
+      await new X11Controller(
+        ':1',
+        x11(() => ''),
+      ).visibleWindowIds(),
+    ).toEqual(['12582916'])
+    const base = x11(() => '')
+    const none: Exec = async (cmd, args, opts) =>
+      args[0] === 'search' ? { code: 1, stdout: Buffer.from(''), stderr: '' } : base(cmd, args, opts)
     expect(await new X11Controller(':1', none).visibleWindowIds()).toEqual([])
   })
 

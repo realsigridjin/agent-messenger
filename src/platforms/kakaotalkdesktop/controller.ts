@@ -36,9 +36,9 @@ export interface DesktopController {
   cursorPosition(): Promise<[number, number]>
   /** The topmost app window at a screen point, or null when none can be identified or an unmanaged window covers it. */
   windowAt(x: number, y: number): Promise<DesktopWindow | null>
-  /** The window that has keyboard focus, or null when there is none. */
+  /** The app window that has keyboard focus, as `windowAt` names it, or null when there is none or it cannot be identified. */
   activeWindow(): Promise<DesktopWindow | null>
-  /** Ids of the windows visible now. */
+  /** Ids of the app windows visible now, the same ids `windowAt` and `activeWindow` give. */
   visibleWindowIds(): Promise<string[]>
 }
 
@@ -326,15 +326,25 @@ export class X11Controller implements DesktopController {
   async windowAt(x: number, y: number): Promise<DesktopWindow | null> {
     const pointer = await this.xdotool(['mousemove', String(x), String(y), 'getmouselocation', '--shell'])
     const under = /WINDOW=(\d+)/.exec(pointer.toString('utf8'))?.[1]
-    if (under === undefined) return null
-    const [tree, clients] = await Promise.all([
-      this.run('xwininfo', ['-root', '-tree']),
-      this.run('xprop', ['-root', '-notype', '_NET_CLIENT_LIST']),
-    ])
+    return under === undefined ? null : this.clientWindow(under)
+  }
+
+  /**
+   * The client the window manager lists whose top-level window holds `id` (a child of the client,
+   * its frame or the client itself), with its frame, or null when no listed client does. Every
+   * window this controller names goes through here, so ids from windowAt, activeWindow and
+   * visibleWindowIds compare equal for one app window.
+   */
+  private async clientWindow(id: string): Promise<DesktopWindow | null> {
+    const [tree, clients] = await Promise.all([this.run('xwininfo', ['-root', '-tree']), this.clientIds()])
     const topOf = topLevelWindows(tree.toString('utf8'))
-    const top = topOf.get(under)
-    const client = parseWindowIds(clients.toString('utf8')).find((id) => top !== undefined && topOf.get(id) === top)
+    const top = topOf.get(id)
+    const client = clients.find((c) => top !== undefined && topOf.get(c) === top)
     return client === undefined ? null : withFrame(await this.describeWindow(client), await this.frameExtents(client))
+  }
+
+  private async clientIds(): Promise<string[]> {
+    return parseWindowIds((await this.run('xprop', ['-root', '-notype', '_NET_CLIENT_LIST'])).toString('utf8'))
   }
 
   /** Left, right, top and bottom decoration sizes the window manager drew around a window. */
@@ -347,16 +357,18 @@ export class X11Controller implements DesktopController {
   async activeWindow(): Promise<DesktopWindow | null> {
     const res = await this.exec('xdotool', ['getactivewindow'], { env: this.env })
     const id = res.stdout.toString('utf8').trim()
-    return res.code === 0 && /^\d+$/.test(id) ? this.describeWindow(id) : null
+    return res.code === 0 && /^\d+$/.test(id) ? this.clientWindow(id) : null
   }
 
+  /** The listed clients that are visible: xdotool's search also finds frames and the app's child windows. */
   async visibleWindowIds(): Promise<string[]> {
     const res = await this.exec('xdotool', ['search', '--onlyvisible', '--name', ''], { env: this.env })
     // xdotool exits 1 when no window matches.
     if (res.code !== 0 && res.code !== 1) {
       throw new KakaoDesktopError(`xdotool search failed: ${res.stderr.trim() || `exit ${res.code}`}`, 'action_failed')
     }
-    return res.stdout.toString('utf8').split('\n').filter(Boolean)
+    const visible = new Set(res.stdout.toString('utf8').split('\n').filter(Boolean))
+    return (await this.clientIds()).filter((id) => visible.has(id))
   }
 
   private async describeWindow(id: string): Promise<DesktopWindow> {

@@ -27,11 +27,19 @@ const TITLE = '홍길동, 김민지'
 /** The picker on the left, the new group's window on the right, the main window between and behind. */
 const PICKER: DesktopWindow = { id: '7', name: '대화상대 선택', x: 0, y: 0, width: 600, height: 1080 }
 const groupWindow = (name = TITLE): DesktopWindow => ({ id: '8', name, x: 1320, y: 0, width: 600, height: 1080 })
+/** The 그룹채팅방 정보 설정 dialog as its own unnamed window, over the main window where its buttons are. */
+const DIALOG_WINDOW: DesktopWindow = { id: '9', name: '', x: 660, y: 300, width: 600, height: 600 }
+
+const clickedAt = (desktop: FakeDesktop, x: number, y: number) =>
+  desktop.calls.some((c) => c.op === 'click' && c.args[0] === x && c.args[1] === y)
+/** The main window, and the picker from the click on 일반채팅 until the one on its 확인. */
+const shown = (desktop: FakeDesktop) =>
+  clickedAt(desktop, 900, 180) && !clickedAt(desktop, 500, 1050) ? [MAIN_WINDOW.id, PICKER.id] : [MAIN_WINDOW.id]
 
 function setup(replies: ReturnType<typeof finish>[], caps = roomy, lockPath = tempPath('desktop.lock')) {
   const desktop = new FakeDesktop()
   desktop.windows = [PICKER, groupWindow(), MAIN_WINDOW]
-  desktop.visible = [MAIN_WINDOW.id]
+  desktop.visibleWindowIds = async () => shown(desktop)
   // The picker has focus once 일반채팅 is clicked, the group window once 확인 is.
   desktop.active = [PICKER, groupWindow()]
   const api = new ScriptedClient([...replies])
@@ -197,7 +205,7 @@ describe('createGroupChat', () => {
       expect(escapeOnly(desktop)).toEqual(['Escape'])
     }
     // The X11 title names someone else, though the model read that same title.
-    const other = setup([button, menu, found, ticked(), groupRead({ chat_title: '홍길동, 고길동' })])
+    const other = setup([button, menu, found, ticked(), noDialog, groupRead({ chat_title: '홍길동, 고길동' })])
     other.desktop.windows = [PICKER, groupWindow('홍길동, 고길동'), MAIN_WINDOW]
     other.desktop.active = [PICKER, groupWindow('홍길동, 고길동')]
     await expect(other.client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({
@@ -293,8 +301,8 @@ describe('createGroupChat', () => {
     // After 취소 the dialog is still showing, or a new window opened.
     const still = setup([button, menu, found, ticked(), dialog(), dialog()])
     const popped = setup([button, menu, found, ticked(), dialog(), noDialog])
-    const visible = [[MAIN_WINDOW.id], [MAIN_WINDOW.id, groupWindow().id]] // before the flow, then after 취소
-    popped.desktop.visibleWindowIds = async () => (visible.length > 1 ? visible.shift()! : visible[0]!)
+    popped.desktop.visibleWindowIds = async () =>
+      clickedAt(popped.desktop, 1050, 690) ? [MAIN_WINDOW.id, groupWindow().id] : shown(popped.desktop)
     for (const { client, desktop } of [still, popped]) {
       desktop.active = [PICKER, MAIN_WINDOW]
       await expect(client.createGroupChat(['길동님', '민지'], '', { dryRun: true })).rejects.toMatchObject({
@@ -302,6 +310,80 @@ describe('createGroupChat', () => {
       })
       expect(typed(desktop)).toBe(false)
     }
+  })
+
+  it('takes the window that stays alone and focused after 일반채팅 for the picker, not one that shows first', async () => {
+    const transient: DesktopWindow = { id: '6', name: '', x: 1300, y: 0, width: 300, height: 200 }
+    const searchClick = reply([toolUse('left_click', { coordinate: [200, 60] })]) // (300, 90), the picker's search field
+    const typing = reply([toolUse('type', { text: '길동' })])
+    const { client, desktop } = setup([button, menu, searchClick, typing, found, ticked(), groupRead()])
+    desktop.windows = [PICKER, transient, groupWindow(), MAIN_WINDOW]
+    // After 일반채팅 another new window shows and has focus first, then the picker replaces it.
+    const reads = [
+      [MAIN_WINDOW.id, '6'],
+      [MAIN_WINDOW.id, '6', PICKER.id],
+      [MAIN_WINDOW.id, PICKER.id],
+    ]
+    desktop.visibleWindowIds = async () =>
+      clickedAt(desktop, 900, 180) ? (reads.shift() ?? shown(desktop)) : shown(desktop)
+    desktop.active = [transient, PICKER, PICKER, groupWindow()]
+    expect(await client.createGroupChat(['길동님', '민지'], '', { dryRun: true })).toMatchObject({ dry_run: true })
+    // The model's click and typing in the picker went through the read-only policy.
+    expect(ops(desktop).slice(1, 4)).toEqual([
+      { op: 'click', args: [900, 180, 'left', 1, undefined] },
+      { op: 'click', args: [300, 90, 'left', 1, undefined] },
+      { op: 'typeText', args: ['길동'] },
+    ])
+  })
+
+  it('refuses to go on when the picker is no longer the window that opened', async () => {
+    const { client, desktop, api } = setup([button, menu, found, ticked()])
+    // The picker is replaced by a window with another id once the search task is done.
+    desktop.visibleWindowIds = async () =>
+      api.requests.length >= 3 && clickedAt(desktop, 900, 180) ? [MAIN_WINDOW.id, '17'] : shown(desktop)
+    desktop.active = [PICKER, { ...PICKER, id: '17' }]
+    await expect(client.createGroupChat(['길동님', '민지'], 'x')).rejects.toMatchObject({
+      code: 'task_failed',
+      message: expect.stringContaining('no longer the window'),
+    })
+    expect(api.requests).toHaveLength(3)
+    expect(clicks(desktop)).toHaveLength(2)
+    expect(typed(desktop)).toBe(false)
+  })
+
+  it('finds the 그룹채팅방 정보 설정 dialog in an unnamed window of its own and cancels it there on a dry run', async () => {
+    const { client, desktop, api } = setup([button, menu, found, ticked(), dialog(), noDialog])
+    desktop.windows = [PICKER, DIALOG_WINDOW, groupWindow(), MAIN_WINDOW]
+    desktop.active = [PICKER, DIALOG_WINDOW, MAIN_WINDOW]
+    expect(await client.createGroupChat(['길동님', '민지'], '', { dryRun: true })).toMatchObject({
+      default_name: TITLE,
+      dry_run: true,
+      sent: false,
+    })
+    expect(clicks(desktop).at(-1)).toEqual([1050, 690])
+    expect(typed(desktop)).toBe(false)
+    expect(api.requests).toHaveLength(6)
+  })
+
+  it('confirms the dialog in its own window, then checks the chat window that opens and sends', async () => {
+    const { client, desktop } = setup([
+      button,
+      menu,
+      found,
+      ticked(),
+      dialog(),
+      groupRead(),
+      drafted('안녕'),
+      posted('안녕'),
+    ])
+    desktop.windows = [PICKER, DIALOG_WINDOW, groupWindow(), MAIN_WINDOW]
+    desktop.active = [PICKER, DIALOG_WINDOW, groupWindow()]
+    expect(await client.createGroupChat(['길동님', '민지'], '안녕')).toMatchObject({ default_name: TITLE, sent: true })
+    expect(clicks(desktop).slice(2, 5)).toEqual([
+      [500, 1050], // the picker's 확인
+      [960, 690], // the dialog's 확인, in its own window
+      [1601, 1050], // the new chat window's input box
+    ])
   })
 
   it('counts against the send caps: refused at a cap before any model call, and the send uses a slot', async () => {
