@@ -79,7 +79,10 @@ interface InputPolicy {
   openedBefore: ReadonlySet<string> | null
   /** The window `AgentTask.editWindow` names, or null. */
   editWindow: string | null
-  /** Where the last click of a read-only task let typing go: the main window's search band or the edit window. */
+  /**
+   * Where the last click of a read-only task let typing go: the main window's search field row or
+   * the edit window. Cleared by a key that can move focus (Tab, Up, Down, paging, Escape).
+   */
   typingIn: 'search' | 'edit' | null
 }
 
@@ -106,7 +109,7 @@ const SYSTEM_PROMPT = `You operate the official KakaoTalk desktop app (Windows b
 - KakaoTalk layout: the left rail switches between Friends, Chats and More. The chat list shows chat name, last message, time and an unread badge. Double-click a chat row to open it in its own window. A chat window has the message history above and the message input box at the bottom.
 - Use the search field (magnifier icon at the top of the list) to find a chat by name. Close any popups or ads with their X button, but never close or minimize the main KakaoTalk window itself.
 - Never send, delete, block, report, add friends or change settings unless the task says so. Never type into the message input box unless the task says so.
-- In read-only tasks, clicks inside a chat window are refused except on its title bar, and typing only works in the main window's search field (or in the one window a task names) right after you click it. Clicks on the main window's title bar, the buttons at the right end of its header and the bottom of its left rail are refused too. Scroll a chat with the mouse wheel and close it with Escape or its X button. Right-click, drag, held keys and modifier keys are refused.
+- In read-only tasks, clicks inside a chat window are refused except on its title bar, and typing only works in the main window's search field right after you click inside the field itself (not the magnifier icon above it), or in the one window a task names right after you click in it, until a key such as Tab or Down moves focus. Clicks on the main window's title bar, its right edge (except the search field's clear button) and the bottom of its left rail are refused too. Scroll a chat with the mouse wheel and close it with Escape or its X button. Right-click, drag, held keys and modifier keys are refused.
 - Escape is refused while the main window is in front: there it hides KakaoTalk. Close popups and clear the search field with their X buttons.
 - When you have the answer, call the finish tool once. If the task cannot be done (not logged in, chat not found, a dialog you do not understand), call finish with success=false and say why in note.`
 
@@ -128,14 +131,18 @@ const TITLE_BAR_PX = 40
 const RAIL_PX = 72
 /** Main window: the foot of the left rail, with the notification switch and settings. */
 const RAIL_FOOT_PX = 180
-/** Main window: the band from the top with the list title, the search icon and the search field. */
-const SEARCH_BAND_PX = 150
 /**
- * Main window: the right end of its header, with the search, add-friend and new-chat buttons. Only
- * the header row: the search field's clear button sits at the same right edge just below it.
+ * Main window: the search field row, below the header with the list title, the magnifier and the
+ * add-friend and new-chat buttons (header y 45-70, search row y 86-121 from the frame's top). Only a
+ * click in this row counts as focusing the search field.
  */
-const ACTION_EDGE_PX = 44
-const ACTION_EDGE_TOP_PX = 85
+const SEARCH_ROW_TOP_PX = 85
+const SEARCH_ROW_BOTTOM_PX = 125
+/**
+ * Main window: its right edge, with the header buttons above the search row and the chat rows'
+ * buttons below it. Only the search field's clear button, in the search row, may be clicked there.
+ */
+const RIGHT_EDGE_PX = 44
 /** Chat window: the bottom row, with the toolbar (emoticons, files) on the left and Send on the right. */
 const BOTTOM_ROW_PX = 48
 const TOOLBAR_PX = 220
@@ -148,6 +155,8 @@ const HEADER_BUTTONS_PX = 160
 const NAVIGATION_KEYS = new Set(['Escape', 'Tab', 'Up', 'Down', 'Left', 'Right', 'Page_Up', 'Page_Down', 'Home', 'End'])
 /** Keys a read-only task may press only in the main window, to edit its search field. */
 const SEARCH_EDIT_KEYS = new Set(['BackSpace', 'Delete'])
+/** Navigation keys that move the caret inside a text field, not focus out of it. */
+const CARET_KEYS = new Set(['Left', 'Right', 'Home', 'End'])
 /** Actions a read-only task never needs; they open menus, drop files or hold modifiers. */
 const READ_ONLY_REFUSED = new Set([
   'right_click',
@@ -167,6 +176,14 @@ function refused(reason: string): KakaoDesktopError {
 }
 
 export class ComputerAgent {
+  /** Tokens and steps of every task this agent ran, failed ones included; added to as tasks end. */
+  readonly usage: KakaoDesktopUsage = {
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    steps: 0,
+    actions: 0,
+  }
   private readonly model: string
   private readonly maxSteps: number
   private readonly effort: 'low' | 'medium' | 'high'
@@ -199,6 +216,15 @@ export class ComputerAgent {
       steps: 0,
       actions: 0,
     }
+    try {
+      return await this.runTask(task, usage)
+    } finally {
+      // A task that failed still used these tokens.
+      for (const k of Object.keys(usage) as (keyof KakaoDesktopUsage)[]) this.usage[k] += usage[k]
+    }
+  }
+
+  private async runTask<T>(task: AgentTask<T>, usage: KakaoDesktopUsage): Promise<KakaoDesktopRunResult<T>> {
     const policy: InputPolicy = {
       readOnly: task.readOnly,
       openedBefore: task.readOnly && task.clickNewWindows ? new Set(await this.desktop.visibleWindowIds()) : null,
@@ -451,6 +477,9 @@ export class ComputerAgent {
           }
           if (searchEdit) await this.assertTypingTarget(policy, text)
         }
+        const keepsFocus =
+          combo.modifiers.length === 0 && (SEARCH_EDIT_KEYS.has(combo.key) || CARET_KEYS.has(combo.key))
+        if (!keepsFocus) policy.typingIn = null
         await this.pacer.beforeAction()
         if (call.name === 'key') await this.desktop.key(text, Number(input.repeat ?? 1))
         else await this.desktop.holdKey(text, Math.min(10, Number(input.duration ?? 1)))
@@ -466,11 +495,12 @@ export class ComputerAgent {
 
   /**
    * Where a read-only click may land, by the regions of its window (the *_PX constants):
-   * the main window except its title bar, right edge and rail foot; any window's title bar;
-   * and, in windows this task opened, everything but a chat window's bottom-row toolbar and
-   * Send button and its header buttons. In the task's edit window, everything below its title bar
-   * but its bottom row. A window it cannot identify or measure is refused. Returns where typing
-   * may go after the click: the main window's search band, the edit window, or nowhere.
+   * the main window except its title bar, rail foot and right edge (the search row's clear
+   * button aside); any window's title bar; and, in windows this task opened, everything but a
+   * chat window's bottom-row toolbar and Send button and its header buttons. In the task's edit
+   * window, everything below its title bar but its bottom row. A window it cannot identify or
+   * measure is refused. Returns where typing may go after the click: the main window's search
+   * field row, the edit window, or nowhere.
    */
   private async readOnlyClick(
     at: [number, number],
@@ -502,10 +532,13 @@ export class ComputerAgent {
           throw refused('the foot of the left rail holds the notification switch and settings')
         return null
       }
-      if (fromRight < ACTION_EDGE_PX && fromTop < ACTION_EDGE_TOP_PX) {
-        throw refused('the right end of the main window header holds the add-friend and new-chat buttons')
+      const inSearchRow = fromTop >= SEARCH_ROW_TOP_PX && fromTop < SEARCH_ROW_BOTTOM_PX
+      if (fromRight < RIGHT_EDGE_PX && !inSearchRow) {
+        throw refused(
+          "the main window's right edge holds the add-friend and new-chat buttons and the chat rows' buttons",
+        )
       }
-      return fromTop < SEARCH_BAND_PX ? 'search' : null
+      return inSearchRow ? 'search' : null
     }
     if (fromTop < TITLE_BAR_PX) return null
     if (openedBefore === null || openedBefore.has(win.id)) {

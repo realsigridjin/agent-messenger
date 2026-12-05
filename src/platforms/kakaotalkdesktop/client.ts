@@ -1,12 +1,12 @@
 import { z } from 'zod'
 
-import type { ComputerAgent, AgentTask } from './computer-agent'
+import { isMainWindow, type AgentTask, type ComputerAgent } from './computer-agent'
 import type { DesktopController, DesktopWindow } from './controller'
 import { closeWindow, openGroup, parseMembers, type GroupDriver } from './group'
 import { framePoint } from './image'
 import { loose, samePreview } from './inbox'
 import { defaultDesktopLockPath, FileLock } from './lock'
-import { resolveName, sameChat, withoutHonorific } from './names'
+import { norm, resolveName, sameChat, withoutHonorific } from './names'
 import { realSleep, SendLimiter, type ActionPacer, type Sleep } from './pacing'
 import {
   composerParser,
@@ -32,7 +32,11 @@ import {
 const chatSchema = {
   type: 'object',
   properties: {
-    name: { type: 'string', description: 'The chat name as the row shows it, without the member count after it.' },
+    name: {
+      type: 'string',
+      description:
+        "The chat name as the row shows it, digits that belong to the name included, but without the member count shown in lighter text after a group chat's name.",
+    },
     members: {
       type: ['integer', 'null'],
       description: "The member count shown in lighter text after a group chat's name; null when there is none.",
@@ -51,9 +55,13 @@ const chatSchema = {
   additionalProperties: false,
 }
 
+/**
+ * `members` is asked for so the model reports the count apart from the name, and is then dropped
+ * (zod strips keys it does not list). The name is kept as reported: a name may itself end in digits
+ * equal to the count ("Release 7" with 7 members), so no suffix is taken off it.
+ */
 const chatParser = z.object({
   name: z.string(),
-  members: z.number().int().nullable().optional(),
   last_message: z.string().nullable(),
   time: z.string().nullable(),
   unread: z.number().int().min(0),
@@ -74,18 +82,6 @@ export interface KakaoDesktopClientOptions {
  */
 function fromTheTop(limit: number): string {
   return `The list may have been left scrolled down: scroll it all the way up first. Then read the rows from the top, up to ${limit}, scrolling down as needed.`
-}
-
-/**
- * A group row shows its member count after the name ("스터디 모임 7"). The model reports it in
- * `members` but often leaves it in the name as well, and a name that changes whenever someone joins
- * would make the chat look new to the ledger. The count comes off the name here and is not returned.
- */
-function withoutMemberCount({ members, ...chat }: z.infer<typeof chatParser>): KakaoDesktopChat {
-  const name = chat.name.trim()
-  const suffix = members == null ? '' : ` ${members}`
-  if (suffix === '' || !name.endsWith(suffix) || name.length === suffix.length) return chat
-  return { ...chat, name: name.slice(0, -suffix.length).trim() }
 }
 
 /**
@@ -136,13 +132,6 @@ function sameWindow(a: DesktopWindow, b: DesktopWindow): boolean {
 }
 
 export class KakaoTalkDesktopClient {
-  readonly usage: KakaoDesktopUsage = {
-    input_tokens: 0,
-    output_tokens: 0,
-    cache_read_input_tokens: 0,
-    steps: 0,
-    actions: 0,
-  }
   private readonly limiter: SendLimiter
   private readonly sleep: Sleep
   private readonly lock: FileLock
@@ -160,10 +149,13 @@ export class KakaoTalkDesktopClient {
     this.driver = { run: (task) => this.run(task), desktop, sleep: this.sleep }
   }
 
-  private async run<T>(task: AgentTask<T>) {
-    const res = await this.agent.run(task)
-    for (const k of Object.keys(this.usage) as (keyof KakaoDesktopUsage)[]) this.usage[k] += res.usage[k]
-    return res
+  /** Tokens and steps of every task this client ran, failed ones included. */
+  get usage(): KakaoDesktopUsage {
+    return this.agent.usage
+  }
+
+  private run<T>(task: AgentTask<T>) {
+    return this.agent.run(task)
   }
 
   /**
@@ -205,7 +197,7 @@ export class KakaoTalkDesktopClient {
         readOnly: true,
       }),
     )
-    return result.chats.map(withoutMemberCount)
+    return result.chats
   }
 
   /**
@@ -291,11 +283,12 @@ export class KakaoTalkDesktopClient {
    * input box (read-only, no Enter). This code then checks that the focused X
    * window is exactly that chat (for the self chat: titled with the profile name a
    * separate task read, with no friend or chat sharing it), clicks the box and pastes
-   * the text. The model must then see the text in the box; the box is clicked again
-   * and Enter pressed exactly once, with focus, the window under the box and the
-   * pointer re-checked between steps. The model checks the result afterwards. A name not
-   * found as written is resolved first (see `openChat`); `chat` in the result is the window
-   * that got the message and `requested` the name as given.
+   * the text. The model must then see the text in the box; the send is recorded, the
+   * box is clicked again and Enter pressed exactly once, with focus, the window under
+   * the box and the pointer re-checked between steps and right before Enter. The model
+   * then checks the result in that same window, which must keep focus throughout. A name
+   * not found as written is resolved first (see `openChat`); `chat` in the result is the
+   * window that got the message and `requested` the name as given.
    */
   async sendMessage(chat: ChatTarget, text: string): Promise<KakaoDesktopSendResult> {
     if (!text.trim()) throw new KakaoDesktopError('Message text is empty.', 'invalid_option')
@@ -426,6 +419,9 @@ export class KakaoTalkDesktopClient {
     const pasted = ` The text may still be in the message box of "${target.name}".`
     await this.assertStillFocused(target, pasted)
     await this.assertDraftShows(target, text)
+    // The send is recorded first, so nothing but the checks below runs between the last of them and
+    // Enter. A send refused from here on still counts against the caps.
+    await this.limiter.reserve()
     // X11 tells which top-level window has focus, not which control inside a Wine window does. So
     // the box the model just saw holding the text is clicked again right before Enter, and then
     // the window under it, the focused window and the pointer are checked once more.
@@ -436,15 +432,18 @@ export class KakaoTalkDesktopClient {
     if (px !== x || py !== y) {
       throw new KakaoDesktopError(`Refusing to send: the pointer moved off the message box.${pasted}`, 'task_failed')
     }
-    await this.limiter.reserve()
 
     let after: z.infer<typeof composerParser>
     try {
       await this.desktop.key('Return')
       await this.sleep(1500)
+      // The reading must be of the window that got Enter: it has to keep focus from before the
+      // model looks until after it answers. The window is closed here, not by the model, so that
+      // the second check still sees it.
+      await this.assertReadingTarget(target)
       after = (
         await this.run({
-          instruction: `The chat window "${target.name}" should be open. Report the last ${RECENT_BUBBLES} message bubbles and whether the message input box is now empty. Do not type anything. Then close that chat window with Escape or its X button.`,
+          instruction: `The chat window "${target.name}" is open and focused. Report the last ${RECENT_BUBBLES} message bubbles and whether the message input box is now empty. Do not click, type or press any key, and leave the window open.`,
           resultSchema: {
             type: 'object',
             properties: composerSchema,
@@ -455,6 +454,9 @@ export class KakaoTalkDesktopClient {
           readOnly: true,
         })
       ).result
+      await this.assertReadingTarget(target)
+      // Escape closes a chat window; in the main window it would hide KakaoTalk.
+      if (!isMainWindow(target)) await this.desktop.key('Escape')
     } catch (err) {
       // Enter may have reached the app even when pressing it failed: nothing from here on reads as "not sent".
       return {
@@ -548,12 +550,21 @@ export class KakaoTalkDesktopClient {
 
   /** Aborts when another window took focus or the chat window moved since it was verified. */
   private async assertStillFocused(target: DesktopWindow, note: string): Promise<void> {
+    const moved = await this.focusMove(target)
+    if (moved !== null) throw new KakaoDesktopError(`Refusing to send: ${moved}.${note}`, 'task_failed')
+  }
+
+  /** Aborts the check after Enter when the window it reads may not be the chat that got the text. */
+  private async assertReadingTarget(target: DesktopWindow): Promise<void> {
+    const moved = await this.focusMove(target)
+    if (moved !== null) throw new KakaoDesktopError(`${moved}, so the chat could not be read`, 'task_failed')
+  }
+
+  /** How focus left the verified window, or null while it still has focus where it was. */
+  private async focusMove(target: DesktopWindow): Promise<string | null> {
     const now = await this.desktop.activeWindow()
-    if (now !== null && sameWindow(target, now)) return
-    throw new KakaoDesktopError(
-      `Refusing to send: focus moved from "${target.name}" to ${now ? `"${now.name}"` : 'no window'}.${note}`,
-      'task_failed',
-    )
+    if (now !== null && sameWindow(target, now)) return null
+    return `focus moved from "${target.name}" to ${now ? `"${now.name}"` : 'no window'}`
   }
 }
 
@@ -592,7 +603,11 @@ function sameBubble(a: KakaoDesktopMessage, b: KakaoDesktopMessage): boolean {
   return sender && samePreview(a.text, b.text)
 }
 
-/** The bubble read after Enter shows the text sent: misread a little, or cut off but not short. */
+/**
+ * The bubble or draft read shows the text sent: misread a little, or cut off but not short. Text of
+ * only emoji or punctuation has no letters to compare loosely, so it must be read exactly.
+ */
 function sameText(sent: string, read: string): boolean {
+  if (loose(sent) === '') return norm(sent) !== '' && norm(read) === norm(sent)
   return samePreview(sent, read) && loose(read).length >= Math.min(loose(sent).length, 10)
 }

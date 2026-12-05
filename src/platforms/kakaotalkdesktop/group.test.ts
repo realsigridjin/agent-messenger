@@ -124,6 +124,7 @@ describe('createGroupChat', () => {
       { op: 'typeText', args: ['다들 안녕'] },
       { op: 'click', args: [1601, 1050, 'left', 1, undefined] },
       { op: 'key', args: ['Return', undefined] },
+      { op: 'key', args: ['Escape', undefined] }, // closes the new chat after the check
     ])
   })
 

@@ -1,6 +1,7 @@
 import { KakaoDesktopError } from './types'
 
-const norm = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim()
+/** Text in NFC with runs of whitespace as one space and none at either end. */
+export const norm = (s: string) => s.normalize('NFC').replace(/\s+/g, ' ').trim()
 
 /**
  * Exact match after Unicode and whitespace normalization: `Design` never matches
