@@ -48,6 +48,11 @@ wine reg add 'HKCU\Software\Wine\Explorer' /v ShowSystray /t REG_DWORD /d 0 /f >
 wineserver -k >/dev/null 2>&1 || true
 wineserver -w >/dev/null 2>&1 || true
 
+# Wine raises its full-screen desktop window above KakaoTalk now and then, and from then on every click the
+# agent makes is refused ("the window under the pointer cannot be identified"): Openbox does not manage that
+# window, so it never restacks it, and the agent cannot click KakaoTalk to raise it. Keep that window at the bottom.
+( while true; do bun /opt/agent-messenger/src/platforms/kakaotalkdesktop/desktop-stacking.ts || true; sleep 5; done ) &
+
 # With KAKAOTALK_DESKTOP_SERVE_TOKEN set, serve the API on :8787 (read; send only with KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND=true).
 # serve refuses a token shorter than 32 characters (after trimming), so say so once instead of retrying.
 token="${KAKAOTALK_DESKTOP_SERVE_TOKEN:-}"
