@@ -86,6 +86,8 @@ while true; do
     geometry="$(xdotool getwindowgeometry --shell "${main:-0}" 2>/dev/null || true)"
     width="$(printf '%s\n' "$geometry" | sed -n 's/^WIDTH=//p')"
     height="$(printf '%s\n' "$geometry" | sed -n 's/^HEIGHT=//p')"
+    x="$(printf '%s\n' "$geometry" | sed -n 's/^X=//p')"
+    y="$(printf '%s\n' "$geometry" | sed -n 's/^Y=//p')"
     # A minute's grace: a second start while the first is still starting could leave two instances.
     if [ -z "$main" ] && [ "$(ps -o etimes= -p "$pid" | tr -d ' ' || echo 0)" -gt 60 ]; then
       wine "$KAKAO" >/dev/null 2>&1 &
@@ -93,6 +95,16 @@ while true; do
     # would otherwise be resized and moved again on every pass, under the agent's clicks.
     elif [ -n "$width" ] && { [ "$width" -lt "$MAIN_W" ] || [ "${height:-0}" -lt $((MAIN_H - 40)) ]; }; then
       xdotool windowsize "$main" "$MAIN_W" "$MAIN_H" windowmove "$main" $(((SCREEN_W - MAIN_W) / 2)) 10 || true
+    # A window of the right size can still sit partly off the screen (seen at -47,57 on 1280x800): the left rail
+    # (friends tab) and the bottom input box are then out of reach and every task fails until someone moves it.
+    elif [ -n "$x" ] && { [ "$x" -lt 0 ] || [ "${y:-0}" -lt 0 ] || [ $((x + width)) -gt "$SCREEN_W" ] || [ $((${y:-0} + ${height:-0})) -gt "$SCREEN_H" ]; }; then
+      echo "kakaotalk-desktop: main window at ${x},${y} ${width}x${height} is partly off the ${SCREEN_W}x${SCREEN_H} screen; moving it back" >&2
+      xdotool windowmove "$main" $(((SCREEN_W - MAIN_W) / 2)) 10 || true
+      # A title bar kept by the window manager pushes the client down; shorten it to fit instead of moving it on every pass.
+      y="$(xdotool getwindowgeometry --shell "$main" 2>/dev/null | sed -n 's/^Y=//p')"
+      if [ -n "$y" ] && [ $((y + height)) -gt "$SCREEN_H" ]; then
+        xdotool windowsize "$main" "$width" $((SCREEN_H - y)) || true
+      fi
     fi
   fi
   sleep 15
