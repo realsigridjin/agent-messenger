@@ -761,6 +761,7 @@ export class KakaoTalkDesktopClient {
 
   /** Aborts unless the message box shows the pasted text, that is, the paste reached the composer. */
   private async assertDraftShows(target: DesktopWindow, text: string): Promise<void> {
+    const pasted = ` Enter was not pressed; the text may still be in the message box of "${target.name}".`
     const { result } = await this.run({
       instruction: `The chat window "${target.name}" is focused and text was just pasted into it. Report the text in its message input box at the bottom exactly as shown, or an empty string if the box is empty. Do not click, type or press any key.`,
       resultSchema: {
@@ -771,6 +772,10 @@ export class KakaoTalkDesktopClient {
       },
       resultParser: z.object({ draft: z.string() }),
       readOnly: true,
+    }).catch((err: unknown) => {
+      // A failed reading, a rate limit included, leaves the pasted text behind for the next send to refuse.
+      if (err instanceof KakaoDesktopError) err.message += pasted
+      throw err
     })
     if (sameText(text, result.draft)) return
     throw new KakaoDesktopError(

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'bun:test'
 
 import { DEFAULT_MODEL } from '../computer-agent'
-import { CLAUDE_CODE_SYSTEM_PREFIX, OAUTH_BETA, resolveAnthropicAuth, resolveDisplay, resolveModel } from './shared'
+import {
+  CLAUDE_CODE_SYSTEM_PREFIX,
+  modelStatus,
+  OAUTH_BETA,
+  resolveAnthropicAuth,
+  resolveDisplay,
+  resolveFallback,
+  resolveModel,
+} from './shared'
 
 describe('resolveAnthropicAuth', () => {
   it('prefers ANTHROPIC_API_KEY and leaves resolution to the SDK', () => {
@@ -23,6 +31,29 @@ describe('resolveAnthropicAuth', () => {
 
   it('falls back to the SDK default resolution', () => {
     expect(resolveAnthropicAuth({})).toEqual({ source: 'sdk_default' })
+  })
+})
+
+describe('resolveFallback', () => {
+  it('has no fallback without an OpenRouter key', () => {
+    expect(resolveFallback({ KAKAOTALK_DESKTOP_FALLBACK_MODEL: 'x' })).toBeNull()
+    expect(modelStatus({}, 0)).toEqual({ rateLimitedUntil: null, fallback: null })
+  })
+
+  it('defaults to gpt-sol with high effort, and takes both from the environment', () => {
+    expect(resolveFallback({ OPENROUTER_API_KEY: ' k ' })).toEqual({
+      apiKey: 'k',
+      model: '~openai/gpt-sol-latest',
+      effort: 'high',
+    })
+    expect(
+      resolveFallback({
+        OPENROUTER_API_KEY: 'k',
+        KAKAOTALK_DESKTOP_FALLBACK_MODEL: 'vendor/model',
+        KAKAOTALK_DESKTOP_FALLBACK_EFFORT: 'low',
+      }),
+    ).toEqual({ apiKey: 'k', model: 'vendor/model', effort: 'low' })
+    expect(modelStatus({ OPENROUTER_API_KEY: 'k' }, 0).fallback).toBe('openrouter:~openai/gpt-sol-latest')
   })
 })
 

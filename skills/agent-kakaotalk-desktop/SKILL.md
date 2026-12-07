@@ -78,6 +78,8 @@ Log in once over VNC in the container, then turn on **설정 → 채팅 → 오�
 
 Common options: `--display`, `--model` (default `claude-haiku-5-5`, or `$KAKAOTALK_DESKTOP_MODEL`), `--max-steps` (default 20), `--verbose`, `--pretty` (not on `watch`).
 
+When the Anthropic subscription is rate limited, commands fail at once with `rate_limited` and the reset time in the message (serve: HTTP 429 with `resetAt` and `retryAfterSeconds`; `GET /health` shows `rateLimitedUntil`). With `OPENROUTER_API_KEY` set, tasks run on `$KAKAOTALK_DESKTOP_FALLBACK_MODEL` (default `~openai/gpt-sol-latest`) through OpenRouter until the reset.
+
 ## Output Format
 
 JSON by default; `--pretty` indents. Chat rows are `{name, last_message, time, unread, kind}` with `kind` one of `personal`, `group`, `channel`, `self`. Messages are `{sender, text, time}`, with `sender: "me"` for your own bubbles. `message list` returns `{chat, requested?, messages}`. A send returns `{chat, requested?, text, sent, observed, unconfirmed?}`. `chat create` returns `{chat, members, requested, dry_run, text, sent, observed, unconfirmed?}`.

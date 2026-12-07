@@ -21,25 +21,35 @@ export class KakaoDesktopError extends Error {
   suggestion?: string
   /** With `ambiguous`: every name the request could mean, exactly as KakaoTalk shows it. */
   candidates?: string[]
+  /** With `rate_limited` from the model provider: when model calls are served again. */
+  resetAt?: Date
 
   constructor(
     message: string,
     code: KakaoDesktopErrorCode = 'kakao_desktop_error',
-    extra?: { suggestion?: string; candidates?: string[] },
+    extra?: { suggestion?: string; candidates?: string[]; resetAt?: Date },
   ) {
     super(message)
     this.name = 'KakaoDesktopError'
     this.code = code
     this.suggestion = extra?.suggestion
     this.candidates = extra?.candidates
+    this.resetAt = extra?.resetAt
   }
 
-  toJSON(): { error: string; code: KakaoDesktopErrorCode; suggestion?: string; candidates?: string[] } {
+  toJSON(): {
+    error: string
+    code: KakaoDesktopErrorCode
+    suggestion?: string
+    candidates?: string[]
+    resetAt?: string
+  } {
     return {
       error: this.message,
       code: this.code,
       ...(this.suggestion ? { suggestion: this.suggestion } : {}),
       ...(this.candidates ? { candidates: this.candidates } : {}),
+      ...(this.resetAt ? { resetAt: this.resetAt.toISOString() } : {}),
     }
   }
 }

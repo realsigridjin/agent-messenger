@@ -1,8 +1,10 @@
 import Anthropic from '@anthropic-ai/sdk'
 
 import { KakaoTalkDesktopClient } from '../client'
-import { ComputerAgent, DEFAULT_MODEL, type MessagesClient } from '../computer-agent'
+import { ComputerAgent, DEFAULT_MODEL } from '../computer-agent'
 import { X11Controller } from '../controller'
+import { createModelClient, ProviderLimit } from '../model-client'
+import { DEFAULT_FALLBACK_EFFORT, DEFAULT_FALLBACK_MODEL, openRouterSender } from '../openrouter-messages'
 import { KakaoDesktopError } from '../types'
 
 export interface CommonOptions {
@@ -77,29 +79,56 @@ export function resolveModel(flag: string | undefined, env: NodeJS.ProcessEnv = 
   return flag || env.KAKAOTALK_DESKTOP_MODEL || DEFAULT_MODEL
 }
 
+export interface FallbackConfig {
+  apiKey: string
+  model: string
+  effort: string
+}
+
+/**
+ * The model used while Anthropic is rate limited: OpenRouter when OPENROUTER_API_KEY is set, with
+ * KAKAOTALK_DESKTOP_FALLBACK_MODEL and KAKAOTALK_DESKTOP_FALLBACK_EFFORT; null (no fallback) otherwise.
+ */
+export function resolveFallback(env: NodeJS.ProcessEnv = process.env): FallbackConfig | null {
+  const apiKey = env.OPENROUTER_API_KEY?.trim()
+  if (!apiKey) return null
+  return {
+    apiKey,
+    model: env.KAKAOTALK_DESKTOP_FALLBACK_MODEL?.trim() || DEFAULT_FALLBACK_MODEL,
+    effort: env.KAKAOTALK_DESKTOP_FALLBACK_EFFORT?.trim() || DEFAULT_FALLBACK_EFFORT,
+  }
+}
+
+const fallbackName = (fallback: FallbackConfig) => `openrouter:${fallback.model}`
+
+/** Every client of this process shares what Anthropic said about the subscription limit. */
+const providerLimit = new ProviderLimit()
+
+export interface ModelStatus {
+  /** When Anthropic serves model calls again, while it refuses them. */
+  rateLimitedUntil: string | null
+  fallback: string | null
+}
+
+export function modelStatus(env: NodeJS.ProcessEnv = process.env, now = Date.now()): ModelStatus {
+  const fallback = resolveFallback(env)
+  return {
+    rateLimitedUntil: providerLimit.until(now)?.toISOString() ?? null,
+    fallback: fallback ? fallbackName(fallback) : null,
+  }
+}
+
 export function createClient(options: CommonOptions): KakaoTalkDesktopClient {
   const desktop = createDesktop(options)
   const auth = resolveAnthropicAuth()
-  // A stuck request must not hold the desktop. Each attempt times out after a minute, and the
-  // signal ends the whole call, retries on 429/5xx and their back-off included, after two.
-  const anthropic = new Anthropic({ ...auth.clientOptions, timeout: 60_000, maxRetries: 2 })
-  const messages: MessagesClient = {
-    messages: {
-      create: async (params) => {
-        const started = Date.now()
-        try {
-          return await anthropic.messages.create(params, { signal: AbortSignal.timeout(120_000) })
-        } catch (err) {
-          // "Request was aborted." alone does not say which limit fired or how long the model took.
-          const e = err as { name?: string; status?: number; message?: string }
-          process.stderr.write(
-            `kakaotalk-desktop: model call failed after ${Date.now() - started} ms (${e.name ?? 'Error'}${e.status ? ` ${e.status}` : ''}: ${e.message ?? ''})\n`,
-          )
-          throw err
-        }
-      },
-    },
-  }
+  // Retries are the model client's: the SDK's own would sleep through a long retry-after.
+  const anthropic = new Anthropic({ ...auth.clientOptions, timeout: 60_000, maxRetries: 0 })
+  const fallback = resolveFallback()
+  const messages = createModelClient({
+    primary: (params, signal) => anthropic.messages.create(params, { signal }),
+    fallback: fallback ? { name: fallbackName(fallback), send: openRouterSender(fallback) } : undefined,
+    limit: providerLimit,
+  })
   const agent = new ComputerAgent(messages, desktop, {
     systemPrefix: auth.systemPrefix,
     model: resolveModel(options.model),
