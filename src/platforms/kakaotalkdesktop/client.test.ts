@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { confirmsNewBubble, KakaoTalkDesktopClient, SELF_CHAT } from './client'
+import { MAX_ATTACHMENT_BYTES } from './attachment'
+import { confirmsNewAttachment, confirmsNewBubble, KakaoTalkDesktopClient, SELF_CHAT } from './client'
 import { ComputerAgent } from './computer-agent'
 import type { DesktopWindow } from './controller'
 import { FileLock } from './lock'
@@ -35,7 +36,7 @@ const chatWindow = (name: string, id = '2'): DesktopWindow => ({ id, name, x: 0,
 function setup(
   replies: ReturnType<typeof finish>[],
   caps = roomy,
-  extra: { now?: () => number; lockSleep?: Sleep } = {},
+  extra: { now?: () => number; lockSleep?: Sleep; sleep?: Sleep } = {},
 ) {
   const desktop = new FakeDesktop()
   desktop.windows = [chatWindow(CHAT), MAIN_WINDOW]
@@ -55,7 +56,7 @@ function setup(
     desktop,
     api,
     limiter,
-    client: new KakaoTalkDesktopClient(agent, desktop, { limiter, lock, sleep: noSleep }),
+    client: new KakaoTalkDesktopClient(agent, desktop, { limiter, lock, sleep: extra.sleep ?? noSleep }),
   }
 }
 
@@ -662,15 +663,230 @@ describe('KakaoTalkDesktopClient', () => {
   })
 })
 
+describe('sendFile', () => {
+  /** The send dialog KakaoTalk opens over the chat for a pasted file; its send button is at [840, 480] in the screenshot. */
+  const DIALOG: DesktopWindow = { id: '7', name: '', x: 600, y: 300, width: 800, height: 500 }
+  const BUTTON = [1260, 720]
+  const image = { name: 'beach.png', data: new Uint8Array([137, 80, 78, 71]) }
+  const dialogRead = (shown: Partial<{ dialog_shown: boolean; items: number; file_names: string[] }> = {}) =>
+    finish({ dialog_shown: true, items: 1, file_names: ['beach.png'], send_button: [840, 480], ...shown })
+  const photo = { sender: 'me', text: '[photo] a beach at sunset', time: null }
+  const ops = (desktop: FakeDesktop) =>
+    desktop.calls.filter((c) => c.op !== 'screenshot').map((c) => [c.op, ...c.args.slice(0, 2)])
+
+  /**
+   * The paste opens the dialog in front, with focus; a click on its send button closes it and gives
+   * focus back to the chat. `onPaste` sees the pasted path while the file is meant to exist.
+   */
+  function withDialog(desktop: FakeDesktop, onPaste: (path: string) => void = () => {}) {
+    const chat = desktop.windows[0]!
+    desktop.pasteFile = async (path) => {
+      desktop.calls.push({ op: 'pasteFile', args: [path] })
+      onPaste(path)
+      desktop.windows = [DIALOG, ...desktop.windows]
+      desktop.active = [DIALOG]
+    }
+    const click = desktop.click.bind(desktop)
+    desktop.click = async (x, y, button, count, modifiers) => {
+      await click(x, y, button, count, modifiers)
+      if (x === BUTTON[0] && y === BUTTON[1]) {
+        desktop.windows = desktop.windows.filter((w) => w.id !== DIALOG.id)
+        desktop.active = [chat]
+      }
+    }
+  }
+
+  it('pastes the file, clicks the dialog send button itself and confirms a new photo bubble', async () => {
+    const { client, desktop, api, limiter } = setup([opened, dialogRead(), after(A, photo)])
+    let pasted = ''
+    withDialog(desktop, (path) => {
+      pasted = path
+      expect(existsSync(path)).toBe(true)
+    })
+    const res = await client.sendFile(CHAT, image)
+    expect(res).toEqual({
+      chat: CHAT,
+      requested: CHAT,
+      file: 'beach.png',
+      kind: 'photo',
+      sent: true,
+      observed: '[photo] a beach at sunset',
+    })
+    expect(ops(desktop)).toEqual([
+      ['click', 960, 1050],
+      ['pasteFile', pasted],
+      ['click', ...BUTTON],
+      ['key', 'Escape', undefined],
+    ])
+    expect(pasted.endsWith('/beach.png')).toBe(true)
+    // The temporary file is gone once the send is checked.
+    expect(existsSync(pasted)).toBe(false)
+    expect(api.requests).toHaveLength(3)
+    expect(limiter.gapWait()).toBe(0)
+    // The send was recorded against the caps.
+    const capped = setup([opened, dialogRead(), after(A, photo)], { ...roomy, maxSendsPerHour: 1 })
+    withDialog(capped.desktop)
+    await capped.client.sendFile(CHAT, image)
+    await expect(capped.client.sendFile(CHAT, image)).rejects.toMatchObject({ code: 'rate_limited' })
+  })
+
+  it('reports an unconfirmed send when no new photo or file bubble shows', async () => {
+    for (const read of [after(A), after(A, mine('beach.png'))]) {
+      const { client, desktop } = setup([opened, dialogRead(), read])
+      withDialog(desktop)
+      const res = await client.sendFile(CHAT, image)
+      expect(res).toMatchObject({ sent: false })
+      expect(res.unconfirmed).toContain('may have been posted')
+    }
+  })
+
+  it('confirms a document only by a file bubble', () => {
+    const file = { sender: 'me', text: '[file] plan.pdf', time: null }
+    expect(confirmsNewAttachment('file', [A], [A, file])).toBe(true)
+    expect(confirmsNewAttachment('file', [A], [A, photo])).toBe(false)
+    expect(confirmsNewAttachment('photo', [A], [A, file])).toBe(true)
+    // An unchanged chat whose last bubble is already a photo is not a new one.
+    expect(confirmsNewAttachment('photo', [A, photo], [A, photo])).toBe(false)
+  })
+
+  it('refuses before pasting when the focused window is not the chat', async () => {
+    const { client, desktop } = setup([opened])
+    withDialog(desktop)
+    desktop.active = [chatWindow('가족 단톡')]
+    await expect(client.sendFile(CHAT, image)).rejects.toMatchObject({ code: 'task_failed' })
+    expect(desktop.calls.some((c) => c.op === 'pasteFile' || c.op === 'click')).toBe(false)
+  })
+
+  it('refuses a file name, type or size it may not send before any model call', async () => {
+    const { client, api, desktop } = setup([])
+    const bad = [
+      { name: 'setup.exe', data: new Uint8Array(1) },
+      { name: '../beach.png', data: new Uint8Array(1) },
+      { name: '.png', data: new Uint8Array(1) },
+      { name: 'empty.png', data: new Uint8Array(0) },
+      { name: 'huge.jpg', data: new Uint8Array(MAX_ATTACHMENT_BYTES + 1) },
+    ]
+    for (const file of bad) {
+      await expect(client.sendFile(CHAT, file)).rejects.toMatchObject({ code: 'invalid_option' })
+    }
+    expect(api.requests).toHaveLength(0)
+    expect(desktop.calls).toHaveLength(0)
+  })
+
+  it('closes the dialog and records nothing when it does not list exactly this file', async () => {
+    for (const read of [
+      dialogRead({ dialog_shown: false }),
+      dialogRead({ items: 2 }),
+      dialogRead({ file_names: ['other-photo.png'] }),
+    ]) {
+      const { client, desktop, limiter } = setup([opened, read], { ...roomy, maxSendsPerHour: 1 })
+      withDialog(desktop)
+      await expect(client.sendFile(CHAT, image)).rejects.toMatchObject({
+        code: 'task_failed',
+        message: expect.stringContaining('closed with Escape'),
+      })
+      expect(ops(desktop).at(-1)).toEqual(['key', 'Escape', undefined])
+      expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(1)
+      // Nothing was recorded, so the one slot of the hour is still free.
+      expect(() => limiter.check()).not.toThrow()
+    }
+  })
+
+  it('refuses when no dialog opened with the paste, without pressing Escape into an older window', async () => {
+    const { client, desktop } = setup([opened])
+    const older = chatWindow('가족 단톡', '3')
+    desktop.windows = [chatWindow(CHAT), older, MAIN_WINDOW]
+    desktop.pasteFile = async () => {
+      desktop.active = [older]
+    }
+    await expect(client.sendFile(CHAT, image)).rejects.toMatchObject({
+      code: 'task_failed',
+      message: expect.stringContaining('no send dialog opened'),
+    })
+    expect(keys(desktop)).toEqual([])
+  })
+
+  it('refuses when the send button the model reports is outside the dialog', async () => {
+    const { client, desktop } = setup([
+      opened,
+      finish({ dialog_shown: true, items: 1, file_names: [], send_button: [100, 100] }),
+    ])
+    withDialog(desktop)
+    await expect(client.sendFile(CHAT, image)).rejects.toMatchObject({ code: 'task_failed' })
+    expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(1)
+  })
+
+  it('sends the caption after the confirmed file, once the gap since the file has passed', async () => {
+    let t = 1_000_000
+    const waits: number[] = []
+    const { client, desktop } = setup(
+      [opened, dialogRead(), after(A, photo), drafted('여행 사진이에요'), after(A, photo, mine('여행 사진이에요'))],
+      { ...roomy, minSendGapMs: 20_000 },
+      {
+        now: () => t,
+        sleep: async (ms) => {
+          waits.push(ms)
+          t += ms
+        },
+      },
+    )
+    withDialog(desktop)
+    const res = await client.sendFile(CHAT, image, { caption: '여행 사진이에요' })
+    expect(res).toMatchObject({
+      sent: true,
+      caption: { chat: CHAT, text: '여행 사진이에요', sent: true, observed: '여행 사진이에요' },
+    })
+    // The file first, the chat left open, then the caption, and the window closed once at the end.
+    expect(ops(desktop).map(([op]) => op)).toEqual([
+      'click',
+      'pasteFile',
+      'click',
+      'click',
+      'typeText',
+      'click',
+      'key',
+      'key',
+    ])
+    expect(keys(desktop)).toEqual(['Return', 'Escape'])
+    // 20 s after the file's send was recorded, less the 3 s waited for its bubble.
+    expect(waits).toContain(17_000)
+  })
+
+  it('does not send the caption when the file is unconfirmed, and reports a refused caption with the sent file', async () => {
+    const unseen = setup([opened, dialogRead(), after(A)])
+    withDialog(unseen.desktop)
+    const res = await unseen.client.sendFile(CHAT, image, { caption: 'x' })
+    expect(res).toMatchObject({
+      sent: false,
+      caption: { sent: false, error: expect.stringContaining('not confirmed') },
+    })
+    expect(unseen.desktop.calls.some((c) => c.op === 'typeText')).toBe(false)
+    expect(keys(unseen.desktop)).toEqual(['Escape'])
+
+    const refused = setup([opened, dialogRead(), after(A, photo), drafted('')])
+    withDialog(refused.desktop)
+    const out = await refused.client.sendFile(CHAT, image, { caption: 'x' })
+    expect(out).toMatchObject({ sent: true, caption: { sent: false, error: expect.stringContaining('does not show') } })
+  })
+})
+
 describe('confirmsNewBubble', () => {
-  const photo = (text: string) => ({ sender: '지호', text, time: '오후 1:58' })
+  const photo = (text: string) => ({ sender: '사진관', text, time: '오후 1:58' })
   const sent = { sender: 'me', text: '잘 받았어요', time: '오후 2:04' }
 
   it('confirms the send when the model words an earlier photo bubble differently the second time', () => {
-    expect(confirmsNewBubble('잘 받았어요', [photo('[photo] long text screenshot')], [photo('[photo] screenshot of a long message'), sent])).toBe(true)
+    expect(
+      confirmsNewBubble(
+        '잘 받았어요',
+        [photo('[photo] long text screenshot')],
+        [photo('[photo] screenshot of a long message'), sent],
+      ),
+    ).toBe(true)
   })
 
   it('does not take a photo bubble for a file bubble', () => {
-    expect(confirmsNewBubble('잘 받았어요', [photo('[photo] long text screenshot')], [photo('[file] notes.pdf'), sent])).toBe(false)
+    expect(
+      confirmsNewBubble('잘 받았어요', [photo('[photo] long text screenshot')], [photo('[file] notes.pdf'), sent]),
+    ).toBe(false)
   })
 })

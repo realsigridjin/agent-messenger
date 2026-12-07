@@ -104,6 +104,28 @@ describe('X11Controller', () => {
     expect(calls[2]!.args).toEqual(['key', '--clearmodifiers', 'ctrl+v'])
   })
 
+  it('pastes a file as a file URI list, which Wine offers to the app as a copied file', async () => {
+    const { calls, exec } = recorder()
+    await new X11Controller(':1', exec).pasteFile('/tmp/kakaotalk-desktop-x/웨딩 사진.png')
+    const uri = 'file:///tmp/kakaotalk-desktop-x/%EC%9B%A8%EB%94%A9%20%EC%82%AC%EC%A7%84.png\r\n'
+    expect(calls[0]).toMatchObject({
+      cmd: 'xclip',
+      args: ['-selection', 'clipboard', '-t', 'text/uri-list', '-in'],
+      input: uri,
+      forks: true,
+    })
+    expect(calls[1]).toMatchObject({ cmd: 'xclip', args: ['-selection', 'clipboard', '-t', 'text/uri-list', '-out'] })
+    expect(calls[2]!.args).toEqual(['key', '--clearmodifiers', 'ctrl+v'])
+  })
+
+  it('does not paste a file the clipboard does not serve', async () => {
+    const { calls, exec } = recorder(0, 'file:///tmp/other.png\r\n')
+    await expect(new X11Controller(':1', exec).pasteFile('/tmp/beach.png')).rejects.toMatchObject({
+      code: 'action_failed',
+    })
+    expect(calls.some((c) => c.args.includes('ctrl+v'))).toBe(false)
+  })
+
   it('does not paste when the clipboard does not serve the text', async () => {
     const { calls, exec } = recorder(0, 'stale draft')
     await expect(new X11Controller(':1', exec).typeText('안녕하세요')).rejects.toMatchObject({

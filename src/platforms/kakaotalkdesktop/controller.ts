@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { pathToFileURL } from 'node:url'
 
 import { KakaoDesktopError } from './types'
 
@@ -31,6 +32,8 @@ export interface DesktopController {
   drag(from: [number, number], to: [number, number], modifiers?: string): Promise<void>
   scroll(direction: ScrollDirection, amount: number, at?: [number, number], modifiers?: string): Promise<void>
   typeText(text: string): Promise<void>
+  /** Pastes the file at `path` (Ctrl+V) where the keyboard focus is, as a file copied in a file manager. */
+  pasteFile(path: string): Promise<void>
   key(combo: string, repeat?: number): Promise<void>
   holdKey(combo: string, seconds: number): Promise<void>
   cursorPosition(): Promise<[number, number]>
@@ -286,6 +289,23 @@ export class X11Controller implements DesktopController {
     const served = (await this.run('xclip', ['-selection', 'clipboard', '-out'])).toString('utf8')
     if (served !== text) {
       throw new KakaoDesktopError('The clipboard does not hold the message text; nothing was pasted.', 'action_failed')
+    }
+    await this.xdotool(['key', '--clearmodifiers', 'ctrl+v'])
+  }
+
+  /**
+   * The file goes on the clipboard as a `text/uri-list`, which Wine hands to Windows apps as CF_HDROP,
+   * the format of a file copied in Explorer. KakaoTalk then opens its send dialog for that file, the
+   * same for an image as for a document, and sends the file's own bytes and name. Wine's drive Z:
+   * maps to `/`, so a file anywhere in the container can be pasted.
+   */
+  async pasteFile(path: string): Promise<void> {
+    const uri = `${pathToFileURL(path).href}\r\n`
+    const clipboard = ['-selection', 'clipboard', '-t', 'text/uri-list']
+    await this.run('xclip', [...clipboard, '-in'], { input: uri, forks: true })
+    const served = (await this.run('xclip', [...clipboard, '-out'])).toString('utf8')
+    if (served !== uri) {
+      throw new KakaoDesktopError('The clipboard does not hold the file; nothing was pasted.', 'action_failed')
     }
     await this.xdotool(['key', '--clearmodifiers', 'ctrl+v'])
   }

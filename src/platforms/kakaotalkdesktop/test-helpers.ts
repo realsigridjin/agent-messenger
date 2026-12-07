@@ -60,6 +60,9 @@ export class FakeDesktop implements DesktopController {
   async typeText(text: string) {
     this.log('typeText', text)
   }
+  async pasteFile(path: string) {
+    this.log('pasteFile', path)
+  }
   async key(combo: string, repeat?: number) {
     this.log('key', combo, repeat)
   }

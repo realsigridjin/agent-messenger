@@ -92,6 +92,12 @@ export class SendLimiter {
     this.assertSlot(this.read(), t)
   }
 
+  /** Milliseconds until the gap after the last recorded send has passed; 0 when it has. Records nothing. */
+  gapWait(): number {
+    const last = Math.max(0, ...this.read())
+    return last === 0 ? 0 : Math.max(0, last + this.caps.minSendGapMs - this.now())
+  }
+
   /**
    * Checks the caps and records a send in one step under the ledger lock, so two sends (in
    * this process or another) cannot both take the last slot. Call it right before Enter:

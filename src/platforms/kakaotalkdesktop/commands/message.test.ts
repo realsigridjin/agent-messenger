@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, expect, it, mock, spyOn } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 import { KakaoTalkDesktopClient, SELF_CHAT } from '../client'
 import { messageCommand } from './message'
@@ -88,6 +91,46 @@ for (const args of [['--self', 'me', '테스트'], ['테스트']]) {
     expect(stderr.join('')).toContain('invalid_option')
   })
 }
+
+it('send-file: refuses without --yes and never touches the client', async () => {
+  const fileSpy = spyOn(KakaoTalkDesktopClient.prototype, 'sendFile')
+  await run('send-file', '--self', 'beach.png')
+  expect(fileSpy).not.toHaveBeenCalled()
+  expect(JSON.parse(stderr.join(''))).toMatchObject({ code: 'confirmation_required' })
+})
+
+it('send-file: reads the file and passes its name, bytes and caption; exits 2 when the caption is not sent', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kd-file-'))
+  try {
+    const path = join(dir, 'beach.png')
+    writeFileSync(path, 'png')
+    const fileSpy = spyOn(KakaoTalkDesktopClient.prototype, 'sendFile').mockResolvedValue({
+      chat: '드레스샵',
+      file: 'beach.png',
+      kind: 'photo',
+      sent: true,
+      observed: '[photo]',
+      caption: { chat: '드레스샵', text: '사진', sent: false, observed: null, error: 'Last send was too recent.' },
+    })
+    await run('send-file', '드레스샵', path, '--caption', '사진', '--yes')
+    expect(fileSpy).toHaveBeenCalledWith(
+      '드레스샵',
+      { name: 'beach.png', data: Buffer.from('png') },
+      { caption: '사진' },
+    )
+    expect(stderr.join('')).toContain('Last send was too recent.')
+    expect(exitSpy).toHaveBeenCalledWith(2)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it('send-file: a missing file is an invalid option, before the client is used', async () => {
+  const fileSpy = spyOn(KakaoTalkDesktopClient.prototype, 'sendFile')
+  await run('send-file', '--self', '/nonexistent/beach.png', '--yes')
+  expect(fileSpy).not.toHaveBeenCalled()
+  expect(stderr.join('')).toContain('invalid_option')
+})
 
 it('list: --self reads your own chat', async () => {
   await run('list', '--self')
