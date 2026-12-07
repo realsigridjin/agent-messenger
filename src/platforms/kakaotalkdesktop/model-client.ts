@@ -2,6 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk'
 import { APIConnectionError, APIError } from '@anthropic-ai/sdk'
 
 import type { MessagesClient } from './computer-agent'
+import { OpenRouterHttpError } from './openrouter-messages'
 import { realSleep, type Sleep } from './pacing'
 import { KakaoDesktopError } from './types'
 
@@ -119,6 +120,37 @@ export function createModelClient(opts: ModelClientOptions): MessagesClient {
       },
     },
   }
+}
+
+/**
+ * A client that sends every call to `preferred` first, and to `then` (the normal chain, with its own
+ * retries and fallback) when the preferred provider is rate limited (429), failing (5xx), unreachable
+ * or out of time. Any other failure, such as a 4xx or an answer it cannot translate, is thrown as is.
+ */
+export function preferProvider(
+  preferred: { name: string; send: SendMessage },
+  then: MessagesClient,
+  log: (line: string) => void = (line) => process.stderr.write(`${line}\n`),
+): MessagesClient {
+  return {
+    messages: {
+      create: async (params) => {
+        try {
+          return await preferred.send(params, AbortSignal.timeout(MODEL_CALL_BUDGET_MS))
+        } catch (err) {
+          if (!providerUnavailable(err)) throw err
+          log(`kakaotalk-desktop: ${preferred.name} failed (${describe(err)}); using the primary model`)
+          return then.messages.create(params)
+        }
+      },
+    },
+  }
+}
+
+function providerUnavailable(err: unknown): boolean {
+  if (err instanceof OpenRouterHttpError) return err.status === 429 || err.status >= 500
+  // fetch rejects with a TypeError when the host cannot be reached, and with a TimeoutError at the budget.
+  return err instanceof TypeError || (err instanceof Error && err.name === 'TimeoutError')
 }
 
 /**

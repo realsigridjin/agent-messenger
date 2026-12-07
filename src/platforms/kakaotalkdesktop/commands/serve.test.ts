@@ -123,7 +123,11 @@ describe('createReadApi', () => {
       token: TOKEN,
       allowSend: true,
       now: () => resetAt.getTime() - 3_600_000,
-      modelStatus: () => ({ rateLimitedUntil: resetAt.toISOString(), fallback: null }),
+      modelStatus: () => ({
+        rateLimitedUntil: resetAt.toISOString(),
+        fallback: null,
+        watchModel: 'openrouter:openai/gpt-6.1-terra',
+      }),
       createClient: () => ({
         ...fakeClient(log)(),
         async sendMessage() {
@@ -147,7 +151,33 @@ describe('createReadApi', () => {
       send: true,
       rateLimitedUntil: '2026-12-07T09:00:00.000Z',
       fallback: null,
+      watchModel: 'openrouter:openai/gpt-6.1-terra',
     })
+    const plain = createReadApi({ token: TOKEN, createClient: fakeClient([]) })
+    expect((await (await plain(new Request('http://x/health'))).json()).watchModel).toBeNull()
+  })
+
+  it('creates a watch client only for /chats with purpose watch, and rejects any other purpose', async () => {
+    const log: string[] = []
+    const purposes: unknown[] = []
+    const api = createReadApi({
+      token: TOKEN,
+      createClient: (purpose) => {
+        purposes.push(purpose)
+        return fakeClient(log)()
+      },
+    })
+    expect((await api(post('/chats', { purpose: 'watch', limit: 5 }))).status).toBe(200)
+    expect((await api(post('/chats', { purpose: 'watch', unread: true }))).status).toBe(200)
+    expect((await api(post('/chats', { limit: 5 }))).status).toBe(200)
+    expect((await api(post('/messages', { chat: '꽃집' }))).status).toBe(200)
+    for (const purpose of ['fast', 'WATCH', '', null, 1, true]) {
+      const res = await api(post('/chats', { purpose }))
+      expect(res.status).toBe(400)
+      expect((await res.json()).code).toBe('invalid_option')
+    }
+    expect(purposes).toEqual(['watch', 'watch', undefined, undefined])
+    expect(log).toEqual(['list:5:start', 'list:5:end', 'unread:20', 'list:5:start', 'list:5:end', 'read:꽃집:20'])
   })
 
   it('refuses to send unless sending is enabled', async () => {

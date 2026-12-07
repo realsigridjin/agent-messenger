@@ -67,6 +67,8 @@ The image does not include `ant` and does not see your host's profile. For the D
 
 When Anthropic refuses model calls for longer than a retry can wait (a subscription token past its 5-hour or 7-day window answers 429 with `anthropic-ratelimit-unified-status: rejected`), the call is not retried: it fails at once as `rate_limited` with the reset time, and later calls in the same process fail at once until then without spending a request. Transient errors (connection failures, 5xx, 529 overloaded) are retried twice, each wait at most 10 s, within a 120 s budget per call. Set `OPENROUTER_API_KEY` to use a fallback model through OpenRouter while the limit lasts: `KAKAOTALK_DESKTOP_FALLBACK_MODEL` (default `~openai/gpt-sol-latest`) at `KAKAOTALK_DESKTOP_FALLBACK_EFFORT` (default `high`). The same task loop and checks run on its answers; if it fails too, the error is the Anthropic `rate_limited`.
 
+`serve` can run the background watch's chat-list reads (`POST /chats` with `purpose: "watch"`) on a model of their own: set `KAKAOTALK_DESKTOP_WATCH_MODEL` to `openrouter:<model id>` (for example `openrouter:openai/gpt-6.1-terra`), with `KAKAOTALK_DESKTOP_WATCH_EFFORT` (default `low`) and the same `OPENROUTER_API_KEY`. Those requests then go to that model first, with no Anthropic call. When OpenRouter answers 429 or 5xx, can't be reached or runs out of time, the call goes to the usual chain (Anthropic, then the fallback above). Every other request, and every request while it is unset, uses Anthropic as before.
+
 The image is amd64: the KakaoTalk app is a 32-bit Windows program and needs Wine's i386 side.
 
 ### What the entrypoint keeps in shape
@@ -128,7 +130,7 @@ Common options: `--display` (default `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, neve
 
 `agent-kakaotalk-desktop serve` exposes the app over HTTP so an agent in another container (a planner bot, say) can use the logged-in account without shell access to it. The [container section](#http-api-in-the-container) covers the Docker side.
 
-`serve` takes `--port` (default 8787), `--host` (default `0.0.0.0`), `--allow-send`, and the same `--display`, `--model`, `--max-steps` and `--verbose` as the other commands, so its display is `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, never `$DISPLAY`. It exits with `invalid_option` at startup when `KAKAOTALK_DESKTOP_SERVE_TOKEN` is shorter than 32 characters or `--port` or `--max-steps` isn't a positive integer. Sending is off unless the server runs with `--allow-send` or `KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND` is `1`, `true` or `yes`.
+`serve` takes `--port` (default 8787), `--host` (default `0.0.0.0`), `--allow-send`, and the same `--display`, `--model`, `--max-steps` and `--verbose` as the other commands, so its display is `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, never `$DISPLAY`. It exits with `invalid_option` at startup when `KAKAOTALK_DESKTOP_SERVE_TOKEN` is shorter than 32 characters, `--port` or `--max-steps` isn't a positive integer, or `KAKAOTALK_DESKTOP_WATCH_MODEL` is set but isn't `openrouter:<model id>` or has no `OPENROUTER_API_KEY`. Sending is off unless the server runs with `--allow-send` or `KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND` is `1`, `true` or `yes`.
 
 Every route except `GET /health` is a `POST` that needs `Authorization: Bearer <token>` and takes a JSON object (an empty body counts as `{}`). `/chats`, `/messages`, `/send`, `/send-file` and `/group` drive the app: they run one at a time, in order, behind the same desktop lock file the CLI uses, and take 30 to 90 seconds. `/ledger`, `/ack` and `/health` don't touch the screen and don't wait in that queue.
 
@@ -147,13 +149,14 @@ curl -s -X POST localhost:8787/group    -H "Authorization: Bearer $TOKEN" -d '{"
 
 #### Routes
 
-**`GET /health`** needs no token and returns `{"ok": true, "busy": false, "pending": 0, "send": false, "rateLimitedUntil": null, "fallback": null}`. `pending` counts the requests that are queued or running on the display, `busy` is true while there are any, and `send` says whether `/send` is enabled. `rateLimitedUntil` is when Anthropic serves model calls again while it refuses them, and `fallback` the model used meanwhile (`openrouter:<model>`), or null. It has no `data` or `usage`.
+**`GET /health`** needs no token and returns `{"ok": true, "busy": false, "pending": 0, "send": false, "rateLimitedUntil": null, "fallback": null, "watchModel": null}`. `pending` counts the requests that are queued or running on the display, `busy` is true while there are any, and `send` says whether `/send` is enabled. `rateLimitedUntil` is when Anthropic serves model calls again while it refuses them, and `fallback` the model used meanwhile (`openrouter:<model>`), or null. `watchModel` is the model `purpose: "watch"` chat lists run on first (`openrouter:<model>`), or null when they use Anthropic like every request. It has no `data` or `usage`.
 
 **`POST /chats`** reads the 채팅 list from its top and returns `{"data": [row, …], "usage": {…}}`. Nothing is marked read.
 
 - `limit`: a positive integer, default 20. Larger values are cut to 50.
 - `unread`: `true` uses the 안읽음 filter, so it covers the whole list.
 - `query`: 1 to 50 characters on one line. Returns the rows the list's search shows for that text (chat names containing it), which finds chats far down the list. Combining it with `unread: true` is a 400.
+- `purpose`: `"watch"` marks a background watch read, which runs on `KAKAOTALK_DESKTOP_WATCH_MODEL` when that is set. Any other value is a 400.
 
 A row is `{"name": "스터디 모임", "last_message": "내일 7시에 만나요", "time": "오후 3:50", "unread": 2, "kind": "group", "changed": true}`. `kind` is `personal`, `group`, `channel` or `self`; the model reports the member count after a group's name separately, and it is not part of `name`. Digits that belong to the name stay: a group named `Release 7` with 7 members is `Release 7`. `changed` is explained under [change detection](#change-detection).
 

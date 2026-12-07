@@ -1,10 +1,15 @@
 import Anthropic from '@anthropic-ai/sdk'
 
 import { KakaoTalkDesktopClient } from '../client'
-import { ComputerAgent, DEFAULT_MODEL } from '../computer-agent'
+import { ComputerAgent, DEFAULT_MODEL, type MessagesClient } from '../computer-agent'
 import { X11Controller } from '../controller'
-import { createModelClient, ProviderLimit } from '../model-client'
-import { DEFAULT_FALLBACK_EFFORT, DEFAULT_FALLBACK_MODEL, openRouterSender } from '../openrouter-messages'
+import { createModelClient, preferProvider, ProviderLimit, type SendMessage } from '../model-client'
+import {
+  DEFAULT_FALLBACK_EFFORT,
+  DEFAULT_FALLBACK_MODEL,
+  openRouterSender,
+  type OpenRouterOptions,
+} from '../openrouter-messages'
 import { KakaoDesktopError } from '../types'
 
 export interface CommonOptions {
@@ -79,7 +84,7 @@ export function resolveModel(flag: string | undefined, env: NodeJS.ProcessEnv = 
   return flag || env.KAKAOTALK_DESKTOP_MODEL || DEFAULT_MODEL
 }
 
-export interface FallbackConfig {
+export interface OpenRouterConfig {
   apiKey: string
   model: string
   effort: string
@@ -89,7 +94,7 @@ export interface FallbackConfig {
  * The model used while Anthropic is rate limited: OpenRouter when OPENROUTER_API_KEY is set, with
  * KAKAOTALK_DESKTOP_FALLBACK_MODEL and KAKAOTALK_DESKTOP_FALLBACK_EFFORT; null (no fallback) otherwise.
  */
-export function resolveFallback(env: NodeJS.ProcessEnv = process.env): FallbackConfig | null {
+export function resolveFallback(env: NodeJS.ProcessEnv = process.env): OpenRouterConfig | null {
   const apiKey = env.OPENROUTER_API_KEY?.trim()
   if (!apiKey) return null
   return {
@@ -99,7 +104,30 @@ export function resolveFallback(env: NodeJS.ProcessEnv = process.env): FallbackC
   }
 }
 
-const fallbackName = (fallback: FallbackConfig) => `openrouter:${fallback.model}`
+const openRouterName = (config: OpenRouterConfig) => `openrouter:${config.model}`
+
+/** What a task is for. A watch task (the background chat-list check) may run on its own model. */
+export type TaskPurpose = 'watch'
+
+export const DEFAULT_WATCH_EFFORT = 'low'
+const OPENROUTER_PREFIX = 'openrouter:'
+
+/**
+ * The model watch tasks run on: KAKAOTALK_DESKTOP_WATCH_MODEL as `openrouter:<model id>`, with
+ * KAKAOTALK_DESKTOP_WATCH_EFFORT and the OPENROUTER_API_KEY of the fallback. Null when unset, so
+ * watch tasks use the primary like every other task. A value that cannot be used is an error.
+ */
+export function resolveWatchModel(env: NodeJS.ProcessEnv = process.env): OpenRouterConfig | null {
+  const raw = env.KAKAOTALK_DESKTOP_WATCH_MODEL?.trim()
+  if (!raw) return null
+  const model = raw.startsWith(OPENROUTER_PREFIX) ? raw.slice(OPENROUTER_PREFIX.length).trim() : ''
+  if (!model) {
+    throw new KakaoDesktopError('KAKAOTALK_DESKTOP_WATCH_MODEL must be openrouter:<model id>.', 'invalid_option')
+  }
+  const apiKey = env.OPENROUTER_API_KEY?.trim()
+  if (!apiKey) throw new KakaoDesktopError('KAKAOTALK_DESKTOP_WATCH_MODEL needs OPENROUTER_API_KEY.', 'invalid_option')
+  return { apiKey, model, effort: env.KAKAOTALK_DESKTOP_WATCH_EFFORT?.trim() || DEFAULT_WATCH_EFFORT }
+}
 
 /** Every client of this process shares what Anthropic said about the subscription limit. */
 const providerLimit = new ProviderLimit()
@@ -108,27 +136,48 @@ export interface ModelStatus {
   /** When Anthropic serves model calls again, while it refuses them. */
   rateLimitedUntil: string | null
   fallback: string | null
+  /** The model watch tasks run on first, when it is not the primary. */
+  watchModel: string | null
 }
 
 export function modelStatus(env: NodeJS.ProcessEnv = process.env, now = Date.now()): ModelStatus {
   const fallback = resolveFallback(env)
+  const watch = resolveWatchModel(env)
   return {
     rateLimitedUntil: providerLimit.until(now)?.toISOString() ?? null,
-    fallback: fallback ? fallbackName(fallback) : null,
+    fallback: fallback ? openRouterName(fallback) : null,
+    watchModel: watch ? openRouterName(watch) : null,
   }
 }
 
-export function createClient(options: CommonOptions): KakaoTalkDesktopClient {
+/**
+ * The Messages client of one task: the primary (Anthropic) with its OpenRouter fallback while it is
+ * rate limited. A watch task with a watch model goes to that model first, and to this chain only
+ * when OpenRouter is rate limited or failing.
+ */
+export function createMessagesClient(
+  primary: SendMessage,
+  purpose?: TaskPurpose,
+  env: NodeJS.ProcessEnv = process.env,
+  fetch?: OpenRouterOptions['fetch'],
+): MessagesClient {
+  const fallback = resolveFallback(env)
+  const messages = createModelClient({
+    primary,
+    fallback: fallback ? { name: openRouterName(fallback), send: openRouterSender({ ...fallback, fetch }) } : undefined,
+    limit: providerLimit,
+  })
+  const watch = purpose === 'watch' ? resolveWatchModel(env) : null
+  if (!watch) return messages
+  return preferProvider({ name: openRouterName(watch), send: openRouterSender({ ...watch, fetch }) }, messages)
+}
+
+export function createClient(options: CommonOptions, purpose?: TaskPurpose): KakaoTalkDesktopClient {
   const desktop = createDesktop(options)
   const auth = resolveAnthropicAuth()
   // Retries are the model client's: the SDK's own would sleep through a long retry-after.
   const anthropic = new Anthropic({ ...auth.clientOptions, timeout: 60_000, maxRetries: 0 })
-  const fallback = resolveFallback()
-  const messages = createModelClient({
-    primary: (params, signal) => anthropic.messages.create(params, { signal }),
-    fallback: fallback ? { name: fallbackName(fallback), send: openRouterSender(fallback) } : undefined,
-    limit: providerLimit,
-  })
+  const messages = createMessagesClient((params, signal) => anthropic.messages.create(params, { signal }), purpose)
   const agent = new ComputerAgent(messages, desktop, {
     systemPrefix: auth.systemPrefix,
     model: resolveModel(options.model),
