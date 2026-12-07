@@ -8,9 +8,20 @@ import { checkAttachment, MAX_ATTACHMENT_BYTES } from '../attachment'
 import { SELF_CHAT, type KakaoTalkDesktopClient } from '../client'
 import { InboxStore } from '../inbox'
 import { KakaoDesktopError, type KakaoDesktopErrorCode } from '../types'
-import { createClient, modelStatus, parsePositiveInt, type CommonOptions, type ModelStatus } from './shared'
+import {
+  createClient,
+  modelStatus,
+  parsePositiveInt,
+  resolveWatchModel,
+  type CommonOptions,
+  type ModelStatus,
+  type TaskPurpose,
+} from './shared'
 
-type ClientFactory = () => Pick<
+/** `purpose` picks the model of the task: a watch task may run on the watch model. */
+type ClientFactory = (
+  purpose?: TaskPurpose,
+) => Pick<
   KakaoTalkDesktopClient,
   'listChats' | 'unreadChats' | 'readChat' | 'sendMessage' | 'sendFile' | 'createGroupChat' | 'usage'
 >
@@ -25,7 +36,7 @@ export interface ReadApiOptions {
   maxTextLength?: number
   /** Ledger of chat rows and messages read (default: the config dir's inbox.json). */
   inbox?: InboxStore
-  /** Anthropic's limit state and the fallback model, shown by GET /health (default: none known). */
+  /** Anthropic's limit state, the fallback and the watch model, shown by GET /health (default: none known). */
   modelStatus?: () => ModelStatus
   now?: () => number
 }
@@ -78,14 +89,15 @@ function authorized(header: string | null, token: string): boolean {
  * chat before retrying; `/send-file` also when its caption was not sent), 429 at a send cap, 502 when a task fails.
  * A 429 also answers when Anthropic refuses model calls and no fallback could do the task: it has
  * `resetAt`, `retryAfterSeconds` and a Retry-After header, and nothing was sent (Enter was not pressed).
- * GET /health shows that limit as `rateLimitedUntil`, and the fallback model as `fallback`.
+ * GET /health shows that limit as `rateLimitedUntil`, the fallback model as `fallback`, and the model
+ * of `purpose: "watch"` chat lists as `watchModel` (null when they use the primary like every task).
  *
  * Every read also goes into the inbox ledger (see InboxStore): chat rows get `changed` (new
  * activity since the previous look), messages get `seen_at`, and a per-chat cursor tracks
  * what was already reported to the owner, so the caller can say what is new since then.
  *
  *   GET  /health                            no auth
- *   POST /chats    {limit?, unread? | query?} chat rows with kind and changed (nothing is marked read)
+ *   POST /chats    {limit?, unread? | query?, purpose?: "watch"} chat rows with kind and changed (nothing is marked read)
  *   POST /messages {chat|self, limit?}       last messages, the chat they came from, new/unreported/gap (marks it read)
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
@@ -154,7 +166,7 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         busy: pending > 0,
         pending,
         send: opts.allowSend === true,
-        ...(opts.modelStatus?.() ?? { rateLimitedUntil: null, fallback: null }),
+        ...(opts.modelStatus?.() ?? { rateLimitedUntil: null, fallback: null, watchModel: null }),
       })
     }
     if (!authorized(req.headers.get('authorization'), opts.token)) return json(401, { error: 'unauthorized' })
@@ -176,10 +188,14 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         if (query !== undefined && body.unread === true) {
           throw new KakaoDesktopError('query and unread cannot be combined.', 'invalid_option')
         }
+        const purpose = body.purpose === 'watch' ? 'watch' : undefined
+        if (body.purpose !== undefined && purpose === undefined) {
+          throw new KakaoDesktopError('purpose must be "watch" when given.', 'invalid_option')
+        }
         return json(
           200,
           await serial(async () => {
-            const client = opts.createClient()
+            const client = opts.createClient(purpose)
             const rows =
               query !== undefined
                 ? await client.listChats(limit, query)
@@ -300,11 +316,12 @@ async function serveAction(
     const port = parsePositiveInt(options.port, 8787, '--port')
     // Checked here so a bad value fails at startup, not on every request.
     parsePositiveInt(options.maxSteps, 20, '--max-steps')
+    resolveWatchModel()
     const allowSend = sendEnabled(options.allowSend)
     const handler = createReadApi({
       token,
       allowSend,
-      createClient: () => createClient(options),
+      createClient: (purpose) => createClient(options, purpose),
       modelStatus: () => modelStatus(),
     })
     Bun.serve({ port, hostname: options.host ?? '0.0.0.0', idleTimeout: 0, fetch: handler })

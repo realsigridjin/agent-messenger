@@ -13,6 +13,16 @@ export const OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
 export const DEFAULT_FALLBACK_MODEL = '~openai/gpt-sol-latest'
 export const DEFAULT_FALLBACK_EFFORT = 'high'
 
+/** A non-2xx answer from OpenRouter, with its status so a caller can tell a rate limit or outage from a bad request. */
+export class OpenRouterHttpError extends KakaoDesktopError {
+  readonly status: number
+
+  constructor(status: number, body: string) {
+    super(`OpenRouter answered ${status}: ${body.slice(0, 300)}`, 'model_error')
+    this.status = status
+  }
+}
+
 export interface OpenRouterOptions {
   apiKey: string
   model: string
@@ -116,7 +126,7 @@ export function openRouterSender(opts: OpenRouterOptions): SendMessage {
       signal,
     })
     const text = await res.text()
-    if (!res.ok) throw new KakaoDesktopError(`OpenRouter answered ${res.status}: ${text.slice(0, 300)}`, 'model_error')
+    if (!res.ok) throw new OpenRouterHttpError(res.status, text)
     let body: ChatResponse
     try {
       body = JSON.parse(text) as ChatResponse
