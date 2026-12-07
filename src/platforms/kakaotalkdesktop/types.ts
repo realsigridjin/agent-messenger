@@ -98,6 +98,39 @@ export interface KakaoDesktopSendResult {
   unconfirmed?: string
 }
 
+/** The bubble a sent file makes: `[photo]` for an image, `[file]` for a document (see schemas.ts). */
+export type KakaoDesktopAttachmentKind = 'photo' | 'file'
+
+/** The text sent after a file (see KakaoTalkDesktopClient.sendFile). */
+export interface KakaoDesktopCaptionResult {
+  chat: string
+  text: string
+  sent: boolean
+  observed: string | null
+  /** Enter was pressed but the bubble was not seen: the caption may be posted. */
+  unconfirmed?: string
+  /** The caption was not sent: why (a refused check, a send cap, or the file itself was not confirmed). */
+  error?: string
+}
+
+export interface KakaoDesktopFileSendResult {
+  /** The title of the chat window that got the file. */
+  chat: string
+  /** The chat name as given; absent for your own chat. */
+  requested?: string
+  /** The file name as sent. */
+  file: string
+  /** The bubble the file makes; an image may also show as a file bubble, which confirms it too. */
+  kind: KakaoDesktopAttachmentKind
+  /** True only when a new photo or file bubble was seen after the send button was clicked. */
+  sent: boolean
+  observed: string | null
+  /** Set when `sent` is false: the send button was clicked, so the file may be posted; look before retrying. */
+  unconfirmed?: string
+  /** Present when a caption was asked for; it is sent only after the file is confirmed. */
+  caption?: KakaoDesktopCaptionResult
+}
+
 /** What creating a group chat did (see KakaoTalkDesktopClient.createGroupChat). */
 export interface KakaoDesktopGroupResult {
   /**

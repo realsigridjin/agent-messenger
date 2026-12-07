@@ -4,6 +4,7 @@ import { Command } from 'commander'
 
 import { handleError } from '@/shared/utils/error-handler'
 
+import { checkAttachment, MAX_ATTACHMENT_BYTES } from '../attachment'
 import { SELF_CHAT, type KakaoTalkDesktopClient } from '../client'
 import { InboxStore } from '../inbox'
 import { KakaoDesktopError, type KakaoDesktopErrorCode } from '../types'
@@ -11,16 +12,16 @@ import { createClient, parsePositiveInt, type CommonOptions } from './shared'
 
 type ClientFactory = () => Pick<
   KakaoTalkDesktopClient,
-  'listChats' | 'unreadChats' | 'readChat' | 'sendMessage' | 'createGroupChat' | 'usage'
+  'listChats' | 'unreadChats' | 'readChat' | 'sendMessage' | 'sendFile' | 'createGroupChat' | 'usage'
 >
 
 export interface ReadApiOptions {
   token: string
   createClient: ClientFactory
   maxLimit?: number
-  /** Enables POST /send and creating a group with POST /group. Off by default. The client's send caps and ledger still apply. */
+  /** Enables POST /send, POST /send-file and creating a group with POST /group. Off by default. The client's send caps and ledger still apply. */
   allowSend?: boolean
-  /** Longest message accepted by POST /send and POST /group. */
+  /** Longest message accepted by POST /send and POST /group, and caption by POST /send-file. */
   maxTextLength?: number
   /** Ledger of chat rows and messages read (default: the config dir's inbox.json). */
   inbox?: InboxStore
@@ -33,9 +34,12 @@ const ENDPOINTS = [
   'POST /ledger',
   'POST /ack',
   'POST /send (when enabled)',
+  'POST /send-file (when enabled)',
   'POST /group (a dry run always; creating when sending is enabled)',
 ]
-const PATHS = ['/chats', '/messages', '/ledger', '/ack', '/send', '/group']
+const PATHS = ['/chats', '/messages', '/ledger', '/ack', '/send', '/send-file', '/group']
+/** Longest base64 text that can decode to MAX_ATTACHMENT_BYTES. */
+const MAX_BASE64_LENGTH = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4
 const SEND_DISABLED = { error: 'sending is disabled on this server', code: 'send_disabled' }
 
 /** Task errors that are the caller's to act on; every other one is a 502. */
@@ -65,7 +69,7 @@ function authorized(header: string | null, token: string): boolean {
  * Statuses: 400 for a bad body or option, 401 without the token, 404 when no chat or friend has
  * the name (`not_found`), 422 when a name could mean several (`ambiguous`, with `candidates`), 409 when `/send` pressed
  * Enter but saw no new bubble (`data.sent` is false; also `/group`; the message may be posted, so look at the
- * chat before retrying), 429 at a send cap, 502 when a task fails.
+ * chat before retrying; `/send-file` also when its caption was not sent), 429 at a send cap, 502 when a task fails.
  *
  * Every read also goes into the inbox ledger (see InboxStore): chat rows get `changed` (new
  * activity since the previous look), messages get `seen_at`, and a per-chat cursor tracks
@@ -77,6 +81,7 @@ function authorized(header: string | null, token: string): boolean {
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
  *   POST /send     {chat|self, text}         one message (only with allowSend); self: true = 나와의 채팅
+ *   POST /send-file {chat|self, filename, data_base64, caption?}  one image or PDF, then the caption (allowSend)
  *   POST /group    {members, text?, dryRun?} a new group chat and its first message (allowSend), or a dry run
  */
 export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<Response> {
@@ -108,6 +113,21 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
       process.stderr.write(`agent-kakaotalk-desktop: inbox not updated: ${(error as Error).message}\n`)
     }
   }
+  const attachmentData = (raw: unknown) => {
+    if (typeof raw !== 'string' || raw === '') {
+      throw new KakaoDesktopError('data_base64 (string) is required.', 'invalid_option')
+    }
+    if (raw.length > MAX_BASE64_LENGTH) {
+      throw new KakaoDesktopError(
+        `The file is larger than ${MAX_ATTACHMENT_BYTES / 1024 / 1024} MiB.`,
+        'invalid_option',
+      )
+    }
+    if (raw.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(raw)) {
+      throw new KakaoDesktopError('data_base64 is not valid base64.', 'invalid_option')
+    }
+    return Buffer.from(raw, 'base64')
+  }
   const limitOf = (raw: unknown, fallback: number) => {
     if (raw === undefined) return Math.min(fallback, maxLimit)
     if (!Number.isInteger(raw) || (raw as number) <= 0) {
@@ -125,7 +145,7 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
     if (req.method !== 'POST' || !PATHS.includes(path)) {
       return json(404, { error: 'not found', endpoints: ENDPOINTS })
     }
-    if (path === '/send' && opts.allowSend !== true) {
+    if ((path === '/send' || path === '/send-file') && opts.allowSend !== true) {
       return json(403, SEND_DISABLED)
     }
 
@@ -172,8 +192,8 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         return json(result.data.sent || result.data.dry_run ? 200 : 409, result)
       }
       const chat = typeof body.chat === 'string' ? body.chat.trim() : ''
-      // `self: true` (POST /messages and /send) is your own chat; `chat` is always a chat name.
-      const self = body.self === true && (path === '/messages' || path === '/send')
+      // `self: true` (POST /messages, /send and /send-file) is your own chat; `chat` is always a chat name.
+      const self = body.self === true && (path === '/messages' || path === '/send' || path === '/send-file')
       if (!chat === !self) throw new KakaoDesktopError('Give either chat (string) or self: true.', 'invalid_option')
       if (path === '/ledger') return json(200, { data: inbox.ledger(chat, limitOf(body.limit, 100)) })
       if (path === '/ack') return json(200, { data: inbox.ack(chat) })
@@ -187,6 +207,22 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         })
         // Not 5xx: HTTP clients retry those on their own, and this message may already be posted.
         return json(result.data.sent ? 200 : 409, result)
+      }
+      if (path === '/send-file') {
+        const file = {
+          name: typeof body.filename === 'string' ? body.filename : '',
+          data: attachmentData(body.data_base64),
+        }
+        checkAttachment(file)
+        const caption = body.caption === undefined ? undefined : messageText(body.caption)
+        const result = await serial(async () => {
+          const client = opts.createClient()
+          const data = await client.sendFile(self ? SELF_CHAT : chat, file, { caption })
+          if (caption !== undefined && data.caption?.sent && !self) recordSent(data.chat, caption)
+          return { data, usage: client.usage }
+        })
+        // 409 as for /send: the file, or its caption, may be posted, so the caller must look before retrying.
+        return json(result.data.sent && (result.data.caption?.sent ?? true) ? 200 : 409, result)
       }
       const limit = limitOf(body.limit, 20)
       return json(
@@ -257,11 +293,14 @@ async function serveAction(
 
 export const serveCommand = new Command('serve')
   .description(
-    'Serve an HTTP API (chat list, read chat; send with --allow-send) for another agent; needs KAKAOTALK_DESKTOP_SERVE_TOKEN',
+    'Serve an HTTP API (chat list, read chat; send messages and files with --allow-send) for another agent; needs KAKAOTALK_DESKTOP_SERVE_TOKEN',
   )
   .option('--port <port>', 'port', '8787')
   .option('--host <host>', 'bind address', '0.0.0.0')
-  .option('--allow-send', 'enable POST /send (or KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND=true); send caps still apply')
+  .option(
+    '--allow-send',
+    'enable POST /send, /send-file and /group (or KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND=true); send caps still apply',
+  )
   .option('--display <display>', 'X display (default $KAKAOTALK_DESKTOP_DISPLAY or :99, never $DISPLAY)')
   .option('--model <model>', 'Claude model (default claude-haiku-5-5)')
   .option('--max-steps <n>', 'max model steps per task', '20')

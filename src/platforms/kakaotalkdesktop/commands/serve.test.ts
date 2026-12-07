@@ -48,6 +48,28 @@ function fakeClient(log: string[], delay = 0) {
       if (chat === 'unseen') return { chat, text, sent: false, observed: null, unconfirmed: 'look at the chat' }
       return { chat: resolve(chat), ...requested(target), text, sent: true, observed: text }
     },
+    async sendFile(target: ChatTarget, file: { name: string; data: Uint8Array }, opts: { caption?: string } = {}) {
+      const chat = typeof target === 'string' ? target : '(self)'
+      log.push(`file:${chat}:${file.name}:${Buffer.from(file.data).toString('utf8')}:${opts.caption ?? ''}`)
+      const sent = chat !== 'unseen'
+      const base = {
+        chat: resolve(chat),
+        ...requested(target),
+        file: file.name,
+        kind: 'photo' as const,
+        observed: null,
+      }
+      if (!sent) return { ...base, sent, unconfirmed: 'look at the chat' }
+      if (opts.caption === undefined) return { ...base, sent }
+      const captionSent = opts.caption !== 'refused'
+      return {
+        ...base,
+        sent,
+        caption: captionSent
+          ? { chat, text: opts.caption, sent: true, observed: opts.caption }
+          : { chat, text: opts.caption, sent: false, observed: null, error: 'refused' },
+      }
+    },
     async createGroupChat(members: readonly string[], text: string, opts: { dryRun?: boolean } = {}) {
       log.push(`group:${members.join('+')}:${text}:${opts.dryRun === true ? 'dry' : 'real'}`)
       const resolved = members.map(resolve)
@@ -117,6 +139,56 @@ describe('createReadApi', () => {
     expect(unseen.status).toBe(409)
     expect((await unseen.json()).data).toMatchObject({ sent: false, unconfirmed: 'look at the chat' })
     expect(log).toEqual(['send:꽃집:안녕하세요', 'send:busy:hi', 'send:unseen:hi'])
+  })
+
+  it('sends a file when enabled: 200 when it and its caption are confirmed, 409 otherwise, 400 for a bad body', async () => {
+    const log: string[] = []
+    const inbox = tempInbox()
+    const disabled = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    const body = { chat: '꽃집', filename: 'menu.png', data_base64: Buffer.from('png').toString('base64') }
+    expect((await disabled(post('/send-file', body))).status).toBe(403)
+
+    const api = createReadApi({
+      token: TOKEN,
+      createClient: fakeClient(log),
+      allowSend: true,
+      inbox,
+      maxTextLength: 10,
+    })
+    const ok = await api(post('/send-file', { ...body, caption: '메뉴판이에요' }))
+    expect(ok.status).toBe(200)
+    expect((await ok.json()).data).toMatchObject({
+      chat: '꽃집',
+      file: 'menu.png',
+      sent: true,
+      caption: { sent: true },
+    })
+    expect(
+      (await api(post('/send-file', { self: true, filename: 'menu.png', data_base64: body.data_base64 }))).status,
+    ).toBe(200)
+    expect((await api(post('/send-file', { ...body, chat: 'unseen' }))).status).toBe(409)
+    expect((await api(post('/send-file', { ...body, caption: 'refused' }))).status).toBe(409)
+
+    for (const bad of [
+      { ...body, filename: 'tool.exe' },
+      { ...body, filename: '../menu.png' },
+      { ...body, data_base64: 'not base64!' },
+      { ...body, data_base64: '' },
+      { ...body, data_base64: 'A'.repeat(28 * 1024 * 1024) },
+      { ...body, caption: '  ' },
+      { ...body, caption: 'x'.repeat(11) },
+      { filename: 'menu.png', data_base64: body.data_base64 },
+    ]) {
+      expect((await api(post('/send-file', bad))).status).toBe(400)
+    }
+    expect(log).toEqual([
+      'file:꽃집:menu.png:png:메뉴판이에요',
+      'file:(self):menu.png:png:',
+      'file:unseen:menu.png:png:',
+      'file:꽃집:menu.png:png:refused',
+    ])
+    // Only the caption that went out is in the ledger; the file bubble is stored when the chat is next read.
+    expect(inbox.ledger('꽃집').messages.map((m) => m.text)).toEqual(['메뉴판이에요'])
   })
 
   it('keeps a sent message a success when the ledger cannot record it', async () => {

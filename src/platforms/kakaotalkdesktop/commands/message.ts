@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { basename } from 'node:path'
+
 import { Command } from 'commander'
 
 import { handleError } from '@/shared/utils/error-handler'
@@ -56,6 +59,40 @@ async function sendAction(
   }
 }
 
+async function sendFileAction(
+  first: string | undefined,
+  second: string | undefined,
+  options: TargetOptions & { yes?: boolean; caption?: string },
+): Promise<void> {
+  try {
+    // With --self the only argument is the file.
+    const [chat, path] = options.self === true && second === undefined ? [undefined, first] : [first, second]
+    const target = targetOf(chat, options.self)
+    if (path === undefined) throw new KakaoDesktopError('A file path is required.', 'invalid_option')
+    if (!options.yes) {
+      throw new KakaoDesktopError(
+        'Sending posts from a real KakaoTalk account. Re-run with --yes after checking the chat name and file.',
+        'confirmation_required',
+      )
+    }
+    let data: Buffer
+    try {
+      data = readFileSync(path)
+    } catch (error) {
+      throw new KakaoDesktopError(`Cannot read ${path}: ${(error as Error).message}`, 'invalid_option')
+    }
+    const client = createClient(options)
+    const result = await client.sendFile(target, { name: basename(path), data }, { caption: options.caption })
+    console.log(formatOutput(withUsage(client, result, options.verbose), options.pretty))
+    if (result.unconfirmed) warn(result.unconfirmed)
+    const caption = result.caption
+    if (caption && !caption.sent) warn(caption.unconfirmed ?? caption.error ?? 'The caption was not sent.')
+    process.exit(result.sent && (caption?.sent ?? true) ? 0 : 2)
+  } catch (error) {
+    handleError(error as Error)
+  }
+}
+
 const common = (cmd: Command) =>
   cmd
     .option('--display <display>', 'X display (default $KAKAOTALK_DESKTOP_DISPLAY or :99, never $DISPLAY)')
@@ -84,4 +121,17 @@ export const messageCommand = new Command('message')
         .option('--self', 'your own chat (나와의 채팅) instead of a named chat')
         .option('--yes', 'confirm sending from the real account'),
     ).action(sendAction),
+  )
+  .addCommand(
+    common(
+      new Command('send-file')
+        .description(
+          'Send one image (png, jpg, gif, webp) or PDF, then an optional caption (rate-limited; needs --yes): send-file <chat> <path> or send-file --self <path>',
+        )
+        .argument('[chat]', 'chat name as shown in KakaoTalk, taken literally')
+        .argument('[path]', 'file to send, at most 20 MiB')
+        .option('--self', 'your own chat (나와의 채팅) instead of a named chat')
+        .option('--caption <text>', 'text sent as its own message after the file is confirmed')
+        .option('--yes', 'confirm sending from the real account'),
+    ).action(sendFileAction),
   )

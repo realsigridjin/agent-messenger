@@ -1,5 +1,10 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
+
 import { z } from 'zod'
 
+import { checkAttachment, type KakaoDesktopAttachment } from './attachment'
 import { isMainWindow, type AgentTask, type ComputerAgent } from './computer-agent'
 import type { DesktopController, DesktopWindow } from './controller'
 import { closeWindow, openGroup, parseMembers, type GroupDriver } from './group'
@@ -20,8 +25,11 @@ import {
 } from './schemas'
 import {
   KakaoDesktopError,
+  type KakaoDesktopAttachmentKind,
+  type KakaoDesktopCaptionResult,
   type KakaoDesktopChat,
   type KakaoDesktopChatRead,
+  type KakaoDesktopFileSendResult,
   type KakaoDesktopGroupResult,
   type KakaoDesktopMessage,
   type KakaoDesktopRunResult,
@@ -350,7 +358,53 @@ export class KakaoTalkDesktopClient {
     })
   }
 
+  /**
+   * Send one image or PDF, then `caption` as a text message of its own. The chat is opened and
+   * checked exactly as for sendMessage, under the same lock and caps. The bytes are written to a
+   * temporary file, removed again before this returns, which is pasted into the message box (see
+   * DesktopController.pasteFile); KakaoTalk then shows its send dialog. The model only reads that
+   * dialog; this code checks that it opened with the paste and lists just this file, records the
+   * send, and clicks its send button. The send is confirmed by a new photo or file bubble. The
+   * caption goes through the same guarded paste and Enter as a message, once the file is confirmed
+   * and the gap between sends has passed.
+   */
+  async sendFile(
+    chat: ChatTarget,
+    file: KakaoDesktopAttachment,
+    opts: { caption?: string } = {},
+  ): Promise<KakaoDesktopFileSendResult> {
+    const kind = checkAttachment(file)
+    const { caption } = opts
+    if (caption !== undefined && !caption.trim()) throw new KakaoDesktopError('Caption is empty.', 'invalid_option')
+    if (typeof chat === 'string' && !chat.trim()) throw new KakaoDesktopError('Chat name is empty.', 'invalid_option')
+    this.limiter.check()
+    return this.lock.withLock(async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'kakaotalk-desktop-'))
+      try {
+        const path = join(dir, file.name)
+        writeFileSync(path, file.data, { mode: 0o600 })
+        const { target, seen } = await this.openComposer(chat)
+        const { result, view } = await this.deliverFile(target, seen, path, kind, caption !== undefined)
+        const sent = { ...result, ...requestedOf(chat) }
+        if (caption === undefined) return sent
+        return { ...sent, caption: await this.sendCaption(target, view, caption) }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    })
+  }
+
   private async submit(chat: ChatTarget, text: string): Promise<KakaoDesktopSendResult> {
+    const { target, seen } = await this.openComposer(chat)
+    return this.deliver(target, seen, text)
+  }
+
+  /**
+   * Opens `chat` in its own focused window and reads its message box, then checks that the focused X
+   * window is exactly that chat (for the self chat, also titled with the profile name a separate task
+   * read). Everything that types into a chat starts here.
+   */
+  private async openComposer(chat: ChatTarget): Promise<{ target: DesktopWindow; seen: ComposerView }> {
     const profile = typeof chat === 'string' ? null : await this.ownProfileName()
     const open = await this.openChat(chat, (want) => ({
       instruction: `${openStep(want)} Leave that chat open in its own, focused window. Do not type anything. Report the chat name exactly as the chat window shows it, the center of the message input box at the bottom of that chat window, whether it is empty, and the last ${RECENT_BUBBLES} message bubbles.`,
@@ -388,7 +442,7 @@ export class KakaoTalkDesktopClient {
         'task_failed',
       )
     }
-    return this.deliver(target, { ...open.result, frame: open.frame }, text)
+    return { target, seen: { ...open.result, frame: open.frame } }
   }
 
   /**
@@ -437,24 +491,7 @@ export class KakaoTalkDesktopClient {
     try {
       await this.desktop.key('Return')
       await this.sleep(1500)
-      // The reading must be of the window that got Enter: it has to keep focus from before the
-      // model looks until after it answers. The window is closed here, not by the model, so that
-      // the second check still sees it.
-      await this.assertReadingTarget(target)
-      after = (
-        await this.run({
-          instruction: `The chat window "${target.name}" is open and focused. Report the last ${RECENT_BUBBLES} message bubbles and whether the message input box is now empty. Do not click, type or press any key, and leave the window open.`,
-          resultSchema: {
-            type: 'object',
-            properties: composerSchema,
-            required: ['recent', 'input_empty'],
-            additionalProperties: false,
-          },
-          resultParser: composerParser,
-          readOnly: true,
-        })
-      ).result
-      await this.assertReadingTarget(target)
+      after = await this.readAfterSend(target)
       // Escape closes a chat window; in the main window it would hide KakaoTalk.
       if (!isMainWindow(target)) await this.desktop.key('Escape')
     } catch (err) {
@@ -479,6 +516,200 @@ export class KakaoTalkDesktopClient {
       observed,
       unconfirmed:
         'Enter was pressed, but no new bubble with this text was seen after the ones read before sending. The message may have been posted; look at the chat before retrying.',
+    }
+  }
+
+  /**
+   * The bubbles and message box of `target` right after a send. The reading must be of the window
+   * that got the send: it has to keep focus from before the model looks until after it answers. The
+   * window is closed by the caller, not by the model, so that the second check still sees it.
+   */
+  private async readAfterSend(target: DesktopWindow): Promise<z.infer<typeof composerParser>> {
+    await this.assertReadingTarget(target)
+    const { result } = await this.run({
+      instruction: `The chat window "${target.name}" is open and focused. Report the last ${RECENT_BUBBLES} message bubbles and whether the message input box is now empty. Do not click, type or press any key, and leave the window open.`,
+      resultSchema: {
+        type: 'object',
+        properties: composerSchema,
+        required: ['recent', 'input_empty'],
+        additionalProperties: false,
+      },
+      resultParser: composerParser,
+      readOnly: true,
+    })
+    await this.assertReadingTarget(target)
+    return result
+  }
+
+  /**
+   * Pastes the file at `path` into the message box of `target` (verified like deliver's) and sends
+   * it from KakaoTalk's send dialog. Before the click on its send button: the box was empty and in
+   * the window, focus stayed on the chat until the paste, the focused window afterwards is one that
+   * opened with the paste (or the chat window itself, when the app draws the dialog inside it), the
+   * model reads that dialog listing exactly one item, named like the file when names are shown, and
+   * the button it reports lies in that dialog, which keeps focus while the send is recorded. A
+   * refusal closes the dialog with Escape, so nothing is sent. Once the button is clicked nothing
+   * reads as "not sent". With `keepOpen` a confirmed send leaves the chat window open for a caption;
+   * `view` is then its message box as read after the send.
+   */
+  private async deliverFile(
+    target: DesktopWindow,
+    seen: ComposerView,
+    path: string,
+    kind: KakaoDesktopAttachmentKind,
+    keepOpen: boolean,
+  ): Promise<{ result: KakaoDesktopFileSendResult; view: ComposerView | null }> {
+    const file = basename(path)
+    if (!seen.input_empty) {
+      throw new KakaoDesktopError(
+        `Refusing to send: the message box of "${target.name}" already holds a draft.`,
+        'task_failed',
+      )
+    }
+    const [x, y] = framePoint(seen.input_box, seen.frame)
+    await this.assertBoxInWindow(target, [x, y], '')
+    this.limiter.check()
+    const before = new Set(await this.desktop.visibleWindowIds())
+    await this.desktop.click(x, y, 'left', 1)
+    await this.sleep(500)
+    await this.assertStillFocused(target, '')
+    await this.desktop.pasteFile(path)
+    await this.sleep(1500)
+
+    let button: [number, number]
+    try {
+      const dialog = await this.desktop.activeWindow()
+      const opened =
+        dialog !== null &&
+        (dialog.id === target.id ? sameWindow(dialog, target) : !before.has(dialog.id) && !isMainWindow(dialog))
+      if (!opened) {
+        throw new KakaoDesktopError(
+          `Refusing to send: no send dialog opened for the file pasted into "${target.name}"; the focused window is ${dialog ? `"${dialog.name}"` : 'unknown'}.`,
+          'task_failed',
+        )
+      }
+      button = await this.readSendDialog(target, file)
+      await this.assertButtonIn(dialog, button)
+      await this.assertStillFocused(dialog, '')
+      // Recorded before the click, as a message is before Enter; a send refused from here on still counts.
+      await this.limiter.reserve()
+      await this.assertButtonIn(dialog, button)
+      await this.assertStillFocused(dialog, '')
+    } catch (err) {
+      if (err instanceof KakaoDesktopError) err.message += await this.cancelDialog(target, before)
+      throw err
+    }
+
+    const result = { chat: target.name, file, kind }
+    let after: z.infer<typeof composerParser>
+    let sent: boolean
+    try {
+      await this.desktop.click(button[0], button[1], 'left', 1)
+      // An upload takes longer than a text message to show its bubble.
+      await this.sleep(3000)
+      after = await this.readAfterSend(target)
+      sent = after.input_empty && confirmsNewAttachment(kind, seen.recent, after.recent)
+      if (!(keepOpen && sent) && !isMainWindow(target)) await this.desktop.key('Escape')
+    } catch (err) {
+      return {
+        result: {
+          ...result,
+          sent: false,
+          observed: null,
+          unconfirmed: `The send button was clicked, but the send could not be checked (${(err as Error).message}). The file may have been posted; look at the chat before retrying.`,
+        },
+        view: null,
+      }
+    }
+    const last = after.recent.at(-1)
+    const observed = last !== undefined && (sent || last.sender === 'me') ? last.text : null
+    if (sent) return { result: { ...result, sent, observed }, view: { ...seen, ...after } }
+    return {
+      result: {
+        ...result,
+        sent,
+        observed,
+        unconfirmed:
+          'The send button was clicked, but no new photo or file bubble was seen after the ones read before sending. The file may have been posted; look at the chat before retrying.',
+      },
+      view: null,
+    }
+  }
+
+  /** The send button of the dialog the paste opened, after the model read it listing exactly this one file. */
+  private async readSendDialog(target: DesktopWindow, file: string): Promise<[number, number]> {
+    const { result, frame } = await this.run({
+      instruction: `A file named "${file}" was just pasted into the chat window "${target.name}", and KakaoTalk should now show a dialog asking whether to send it. Report whether such a send dialog is shown, how many files or photos it lists, the file names it shows (an empty list when it shows only a picture), and the center of its send button (전송). Do not click, type or press any key.`,
+      resultSchema: {
+        type: 'object',
+        properties: {
+          dialog_shown: { type: 'boolean' },
+          items: { type: 'integer', description: 'Number of files or photos the dialog lists.' },
+          file_names: { type: 'array', items: { type: 'string' } },
+          send_button: pointSchema,
+        },
+        required: ['dialog_shown', 'items', 'file_names', 'send_button'],
+        additionalProperties: false,
+      },
+      resultParser: z.object({
+        dialog_shown: z.boolean(),
+        items: z.number().int(),
+        file_names: z.array(z.string()),
+        send_button: pointParser,
+      }),
+      readOnly: true,
+    })
+    const named = result.file_names.length === 0 || result.file_names.some((name) => samePreview(file, name))
+    if (!result.dialog_shown || result.items !== 1 || !named) {
+      throw new KakaoDesktopError(
+        `Refusing to send: the send dialog in "${target.name}" does not list exactly the file "${file}".`,
+        'task_failed',
+      )
+    }
+    return framePoint(result.send_button, frame)
+  }
+
+  /** Aborts unless the send button the model reported is inside the dialog the paste opened. */
+  private async assertButtonIn(dialog: DesktopWindow, [x, y]: [number, number]): Promise<void> {
+    const under = await this.desktop.windowAt(x, y)
+    if (under !== null && under.id === dialog.id) return
+    throw new KakaoDesktopError(
+      `Refusing to send: the send button the model reported is not inside the send dialog "${dialog.name}".`,
+      'task_failed',
+    )
+  }
+
+  /**
+   * After a refused file send, Escape closes the send dialog (or the chat window it is drawn in), so
+   * the file is never sent by a later Enter. A window that was open before the paste, or the main
+   * window, where Escape hides KakaoTalk, gets no key. Returns what to add to the refusal.
+   */
+  private async cancelDialog(target: DesktopWindow, before: ReadonlySet<string>): Promise<string> {
+    const now = await this.desktop.activeWindow()
+    if (now !== null && !isMainWindow(now) && (now.id === target.id || !before.has(now.id))) {
+      await this.desktop.key('Escape')
+      return ' The send dialog was closed with Escape; nothing was sent.'
+    }
+    return ` Nothing was sent, but a send dialog may still be open over "${target.name}".`
+  }
+
+  /**
+   * The caption after a file, in the chat window the file went to, through deliver once the gap
+   * since the file's send has passed. It is sent only after the file was confirmed: a refusal or a
+   * cap is reported with the caption, since the file is already out.
+   */
+  private async sendCaption(
+    target: DesktopWindow,
+    view: ComposerView | null,
+    text: string,
+  ): Promise<KakaoDesktopCaptionResult> {
+    const notSent = (error: string) => ({ chat: target.name, text, sent: false, observed: null, error })
+    if (view === null) return notSent('The file was not confirmed, so the caption was not sent.')
+    try {
+      await this.sleep(this.limiter.gapWait())
+      return await this.deliver(target, view, text)
+    } catch (err) {
+      return notSent((err as Error).message)
     }
   }
 
@@ -578,10 +809,31 @@ export class KakaoTalkDesktopClient {
  * as sent by the chat's name, and a new bubble with exactly this text, right after Enter, is ours.
  */
 export function confirmsNewBubble(text: string, before: KakaoDesktopMessage[], after: KakaoDesktopMessage[]): boolean {
+  return confirmsNew((read) => sameText(text, read), before, after)
+}
+
+/**
+ * True when the chat gained one photo or file bubble, compared like confirmsNewBubble. KakaoTalk may
+ * send an image as a file, so a file bubble confirms an image too; a document needs a file bubble.
+ */
+export function confirmsNewAttachment(
+  kind: KakaoDesktopAttachmentKind,
+  before: KakaoDesktopMessage[],
+  after: KakaoDesktopMessage[],
+): boolean {
+  const accepted = kind === 'photo' ? ['photo', 'file'] : ['file']
+  return confirmsNew((read) => accepted.includes(NON_TEXT_BUBBLE.exec(read)?.[1]?.toLowerCase() ?? ''), before, after)
+}
+
+function confirmsNew(
+  isSent: (read: string) => boolean,
+  before: KakaoDesktopMessage[],
+  after: KakaoDesktopMessage[],
+): boolean {
   const prior = before.slice(-RECENT_BUBBLES)
   const now = after.slice(-RECENT_BUBBLES)
   const last = now.at(-1)
-  if (last === undefined || !sameText(text, last.text)) return false
+  if (last === undefined || !isSent(last.text)) return false
   const earlier = now.slice(0, -1)
   if (earlier.length === 0 && prior.length > 0) return false
   // A reading that is itself the end of the earlier one is what an unchanged chat looks like, as
