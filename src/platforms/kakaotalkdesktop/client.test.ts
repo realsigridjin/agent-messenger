@@ -11,6 +11,7 @@ import { FileLock } from './lock'
 import { sameChat } from './names'
 import { ActionPacer, SendLimiter, type Sleep } from './pacing'
 import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse } from './test-helpers'
+import { KakaoDesktopError } from './types'
 
 const finish = (result: unknown) => reply([toolUse('finish', { success: true, note: '', result }, null)])
 
@@ -582,6 +583,39 @@ describe('KakaoTalkDesktopClient', () => {
     const { client, api } = setup([], { ...roomy, maxSendsPerHour: 0 })
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
     expect(api.requests).toHaveLength(0)
+  })
+
+  it('touches nothing and records no send when the first model call is rate limited', async () => {
+    const { client, api, desktop } = setup([opened, drafted('x'), after(A, mine('x'))], {
+      ...roomy,
+      maxSendsPerHour: 1,
+    })
+    const create = api.messages.create
+    let refused = false
+    api.messages.create = async (params) => {
+      if (refused) return create(params)
+      refused = true
+      throw new KakaoDesktopError('model calls are refused', 'rate_limited', { resetAt: new Date(0) })
+    }
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
+    expect(desktop.calls.filter((c) => c.op !== 'screenshot')).toEqual([])
+    // The only slot of the hour is still free.
+    expect((await client.sendMessage(CHAT, 'x')).sent).toBe(true)
+  })
+
+  it('says the text may be left in the box when the model is rate limited after the paste', async () => {
+    const { client, api, desktop } = setup([opened])
+    const create = api.messages.create
+    api.messages.create = async (params) => {
+      if (api.requests.length > 0) {
+        throw new KakaoDesktopError('model calls are refused', 'rate_limited', { resetAt: new Date(0) })
+      }
+      return create(params)
+    }
+    const error = await client.sendMessage(CHAT, 'x').catch((e: KakaoDesktopError) => e)
+    expect(error).toMatchObject({ code: 'rate_limited' })
+    expect((error as KakaoDesktopError).message).toContain(`the text may still be in the message box of "${CHAT}"`)
+    expect(keys(desktop)).toEqual([])
   })
 
   it('checks the caps again under the display lock, so a send that waited for it cannot exceed them', async () => {

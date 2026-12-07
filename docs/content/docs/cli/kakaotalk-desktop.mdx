@@ -65,6 +65,8 @@ A failed credentials check never fails `doctor`: its exit code depends on the ot
 
 The image does not include `ant` and does not see your host's profile. For the Docker setup, pass `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` with `docker run -e`. To use an `ant auth login` profile instead, mount your Anthropic config directory (`~/.config/anthropic` by default) into the container, writable so tokens can refresh, and set `ANTHROPIC_CONFIG_DIR` to the mount point.
 
+When Anthropic refuses model calls for longer than a retry can wait (a subscription token past its 5-hour or 7-day window answers 429 with `anthropic-ratelimit-unified-status: rejected`), the call is not retried: it fails at once as `rate_limited` with the reset time, and later calls in the same process fail at once until then without spending a request. Transient errors (connection failures, 5xx, 529 overloaded) are retried twice, each wait at most 10 s, within a 120 s budget per call. Set `OPENROUTER_API_KEY` to use a fallback model through OpenRouter while the limit lasts: `KAKAOTALK_DESKTOP_FALLBACK_MODEL` (default `~openai/gpt-sol-latest`) at `KAKAOTALK_DESKTOP_FALLBACK_EFFORT` (default `high`). The same task loop and checks run on its answers; if it fails too, the error is the Anthropic `rate_limited`.
+
 The image is amd64: the KakaoTalk app is a 32-bit Windows program and needs Wine's i386 side.
 
 ### What the entrypoint keeps in shape
@@ -145,7 +147,7 @@ curl -s -X POST localhost:8787/group    -H "Authorization: Bearer $TOKEN" -d '{"
 
 #### Routes
 
-**`GET /health`** needs no token and returns `{"ok": true, "busy": false, "pending": 0, "send": false}`. `pending` counts the requests that are queued or running on the display, `busy` is true while there are any, and `send` says whether `/send` is enabled. It has no `data` or `usage`.
+**`GET /health`** needs no token and returns `{"ok": true, "busy": false, "pending": 0, "send": false, "rateLimitedUntil": null, "fallback": null}`. `pending` counts the requests that are queued or running on the display, `busy` is true while there are any, and `send` says whether `/send` is enabled. `rateLimitedUntil` is when Anthropic serves model calls again while it refuses them, and `fallback` the model used meanwhile (`openrouter:<model>`), or null. It has no `data` or `usage`.
 
 **`POST /chats`** reads the 채팅 list from its top and returns `{"data": [row, …], "usage": {…}}`. Nothing is marked read.
 
@@ -195,7 +197,7 @@ A successful `/chats`, `/messages`, `/send`, `/send-file` or `/group` response c
 | 404    | `not_found`: no chat or friend has the name, even after [resolving it](#how-it-works); or an unknown route or method, whose body lists the endpoints and has no `code`                                                        |
 | 409    | `/send` or `/group` pressed Enter but saw no new bubble, so `data.sent` is false and the body is still `{data, usage}`; `/send-file` also when its caption was not sent                                                       |
 | 422    | `ambiguous`: the name could mean several chats or friends; `candidates` lists them as shown                                                                                                                                   |
-| 429    | `rate_limited`: a send cap was hit                                                                                                                                                                                            |
+| 429    | `rate_limited`: a send cap was hit, or Anthropic refuses model calls and no fallback did the task; the latter adds `resetAt` (ISO), `retryAfterSeconds` and a `Retry-After` header, and nothing was sent                      |
 | 502    | any other failed task, such as `task_failed`, `step_limit`, `busy` or `ledger_unreadable`                                                                                                                                     |
 | 500    | an unexpected server error, as `{"error": "…"}`                                                                                                                                                                               |
 

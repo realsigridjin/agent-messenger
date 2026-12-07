@@ -8,7 +8,7 @@ import { checkAttachment, MAX_ATTACHMENT_BYTES } from '../attachment'
 import { SELF_CHAT, type KakaoTalkDesktopClient } from '../client'
 import { InboxStore } from '../inbox'
 import { KakaoDesktopError, type KakaoDesktopErrorCode } from '../types'
-import { createClient, parsePositiveInt, type CommonOptions } from './shared'
+import { createClient, modelStatus, parsePositiveInt, type CommonOptions, type ModelStatus } from './shared'
 
 type ClientFactory = () => Pick<
   KakaoTalkDesktopClient,
@@ -25,6 +25,9 @@ export interface ReadApiOptions {
   maxTextLength?: number
   /** Ledger of chat rows and messages read (default: the config dir's inbox.json). */
   inbox?: InboxStore
+  /** Anthropic's limit state and the fallback model, shown by GET /health (default: none known). */
+  modelStatus?: () => ModelStatus
+  now?: () => number
 }
 
 const ENDPOINTS = [
@@ -50,8 +53,11 @@ const ERROR_STATUS: Partial<Record<KakaoDesktopErrorCode, number>> = {
   rate_limited: 429,
 }
 
-const json = (status: number, body: unknown) =>
-  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8' } })
+const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', ...headers },
+  })
 
 function authorized(header: string | null, token: string): boolean {
   const given = Buffer.from(header?.startsWith('Bearer ') ? header.slice(7).trim() : '')
@@ -70,6 +76,9 @@ function authorized(header: string | null, token: string): boolean {
  * the name (`not_found`), 422 when a name could mean several (`ambiguous`, with `candidates`), 409 when `/send` pressed
  * Enter but saw no new bubble (`data.sent` is false; also `/group`; the message may be posted, so look at the
  * chat before retrying; `/send-file` also when its caption was not sent), 429 at a send cap, 502 when a task fails.
+ * A 429 also answers when Anthropic refuses model calls and no fallback could do the task: it has
+ * `resetAt`, `retryAfterSeconds` and a Retry-After header, and nothing was sent (Enter was not pressed).
+ * GET /health shows that limit as `rateLimitedUntil`, and the fallback model as `fallback`.
  *
  * Every read also goes into the inbox ledger (see InboxStore): chat rows get `changed` (new
  * activity since the previous look), messages get `seen_at`, and a per-chat cursor tracks
@@ -88,6 +97,7 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
   const maxLimit = opts.maxLimit ?? 50
   const maxTextLength = opts.maxTextLength ?? 1000
   const inbox = opts.inbox ?? new InboxStore()
+  const now = opts.now ?? Date.now
   let queue: Promise<unknown> = Promise.resolve()
   let pending = 0
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
@@ -139,7 +149,13 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
   return async (req) => {
     const path = new URL(req.url).pathname
     if (req.method === 'GET' && path === '/health') {
-      return json(200, { ok: true, busy: pending > 0, pending, send: opts.allowSend === true })
+      return json(200, {
+        ok: true,
+        busy: pending > 0,
+        pending,
+        send: opts.allowSend === true,
+        ...(opts.modelStatus?.() ?? { rateLimitedUntil: null, fallback: null }),
+      })
     }
     if (!authorized(req.headers.get('authorization'), opts.token)) return json(401, { error: 'unauthorized' })
     if (req.method !== 'POST' || !PATHS.includes(path)) {
@@ -237,6 +253,10 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         }),
       )
     } catch (error) {
+      if (error instanceof KakaoDesktopError && error.resetAt) {
+        const retryAfterSeconds = Math.max(0, Math.ceil((error.resetAt.getTime() - now()) / 1000))
+        return json(429, { ...error.toJSON(), retryAfterSeconds }, { 'retry-after': String(retryAfterSeconds) })
+      }
       if (error instanceof KakaoDesktopError) {
         return json(ERROR_STATUS[error.code] ?? 502, error.toJSON())
       }
@@ -281,7 +301,12 @@ async function serveAction(
     // Checked here so a bad value fails at startup, not on every request.
     parsePositiveInt(options.maxSteps, 20, '--max-steps')
     const allowSend = sendEnabled(options.allowSend)
-    const handler = createReadApi({ token, allowSend, createClient: () => createClient(options) })
+    const handler = createReadApi({
+      token,
+      allowSend,
+      createClient: () => createClient(options),
+      modelStatus: () => modelStatus(),
+    })
     Bun.serve({ port, hostname: options.host ?? '0.0.0.0', idleTimeout: 0, fetch: handler })
     process.stderr.write(
       `agent-kakaotalk-desktop: API on ${options.host ?? '0.0.0.0'}:${port} (send ${allowSend ? 'on' : 'off'})\n`,

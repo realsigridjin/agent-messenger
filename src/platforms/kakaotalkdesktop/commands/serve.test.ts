@@ -115,6 +115,41 @@ describe('createReadApi', () => {
     expect((await api(post('/chats', {}, ''))).status).toBe(401)
   })
 
+  it('maps a model rate limit to 429 with its reset time, and shows the limit in health', async () => {
+    const resetAt = new Date('2026-12-07T09:00:00.000Z')
+    const limited = new KakaoDesktopError('model calls are refused', 'rate_limited', { resetAt })
+    const log: string[] = []
+    const api = createReadApi({
+      token: TOKEN,
+      allowSend: true,
+      now: () => resetAt.getTime() - 3_600_000,
+      modelStatus: () => ({ rateLimitedUntil: resetAt.toISOString(), fallback: null }),
+      createClient: () => ({
+        ...fakeClient(log)(),
+        async sendMessage() {
+          throw limited
+        },
+      }),
+    })
+    const res = await api(post('/send', { chat: '꽃집', text: '안녕하세요' }))
+    expect(res.status).toBe(429)
+    expect(res.headers.get('retry-after')).toBe('3600')
+    expect(await res.json()).toEqual({
+      error: 'model calls are refused',
+      code: 'rate_limited',
+      resetAt: '2026-12-07T09:00:00.000Z',
+      retryAfterSeconds: 3600,
+    })
+    expect(await (await api(new Request('http://x/health'))).json()).toEqual({
+      ok: true,
+      busy: false,
+      pending: 0,
+      send: true,
+      rateLimitedUntil: '2026-12-07T09:00:00.000Z',
+      fallback: null,
+    })
+  })
+
   it('refuses to send unless sending is enabled', async () => {
     const log: string[] = []
     const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
