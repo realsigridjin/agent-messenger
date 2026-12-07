@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { KakaoTalkDesktopClient, SELF_CHAT } from './client'
+import { confirmsNewBubble, KakaoTalkDesktopClient, SELF_CHAT } from './client'
 import { ComputerAgent } from './computer-agent'
 import type { DesktopWindow } from './controller'
 import { FileLock } from './lock'
@@ -659,5 +659,18 @@ describe('KakaoTalkDesktopClient', () => {
     const client = new KakaoTalkDesktopClient(new ComputerAgent(api, desktop), desktop, { lock, sleep: noSleep })
     expect(await client.listChats()).toEqual([])
     expect(waited).toBe(1)
+  })
+})
+
+describe('confirmsNewBubble', () => {
+  const photo = (text: string) => ({ sender: '지호', text, time: '오후 1:58' })
+  const sent = { sender: 'me', text: '잘 받았어요', time: '오후 2:04' }
+
+  it('confirms the send when the model words an earlier photo bubble differently the second time', () => {
+    expect(confirmsNewBubble('잘 받았어요', [photo('[photo] long text screenshot')], [photo('[photo] screenshot of a long message'), sent])).toBe(true)
+  })
+
+  it('does not take a photo bubble for a file bubble', () => {
+    expect(confirmsNewBubble('잘 받았어요', [photo('[photo] long text screenshot')], [photo('[file] notes.pdf'), sent])).toBe(false)
   })
 })
