@@ -600,7 +600,20 @@ function endsWith(list: KakaoDesktopMessage[], tail: KakaoDesktopMessage[]): boo
  */
 function sameBubble(a: KakaoDesktopMessage, b: KakaoDesktopMessage): boolean {
   const sender = a.sender === 'me' || b.sender === 'me' || samePreview(a.sender, b.sender)
-  return sender && samePreview(a.text, b.text)
+  return sender && sameBubbleText(a.text, b.text)
+}
+
+/**
+ * A photo, file or card bubble is read as a tag plus the model's own short description
+ * (schemas.ts), which it words differently each time: "[photo] long text screenshot" and
+ * "[photo] screenshot of a long message" are one bubble. Such bubbles compare by their tag.
+ */
+const NON_TEXT_BUBBLE = /^\s*\[(photo|file|card)\b/i
+
+function sameBubbleText(a: string, b: string): boolean {
+  const [x, y] = [NON_TEXT_BUBBLE.exec(a), NON_TEXT_BUBBLE.exec(b)]
+  if (x !== null || y !== null) return x !== null && y !== null && x[1]!.toLowerCase() === y[1]!.toLowerCase()
+  return samePreview(a, b)
 }
 
 /**
