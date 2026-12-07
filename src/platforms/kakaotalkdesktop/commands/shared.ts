@@ -84,7 +84,21 @@ export function createClient(options: CommonOptions): KakaoTalkDesktopClient {
   // signal ends the whole call, retries on 429/5xx and their back-off included, after two.
   const anthropic = new Anthropic({ ...auth.clientOptions, timeout: 60_000, maxRetries: 2 })
   const messages: MessagesClient = {
-    messages: { create: (params) => anthropic.messages.create(params, { signal: AbortSignal.timeout(120_000) }) },
+    messages: {
+      create: async (params) => {
+        const started = Date.now()
+        try {
+          return await anthropic.messages.create(params, { signal: AbortSignal.timeout(120_000) })
+        } catch (err) {
+          // "Request was aborted." alone does not say which limit fired or how long the model took.
+          const e = err as { name?: string; status?: number; message?: string }
+          process.stderr.write(
+            `kakaotalk-desktop: model call failed after ${Date.now() - started} ms (${e.name ?? 'Error'}${e.status ? ` ${e.status}` : ''}: ${e.message ?? ''})\n`,
+          )
+          throw err
+        }
+      },
+    },
   }
   const agent = new ComputerAgent(messages, desktop, {
     systemPrefix: auth.systemPrefix,
