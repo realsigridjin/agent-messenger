@@ -28,8 +28,11 @@ Every model-driven command (`chat list`, `chat create`, `message list`, `message
 
 ## Setup
 
+The image is built in two steps. `docker/kakaotalk-desktop/Dockerfile.base` holds the system layers (Ubuntu, Wine, the X tools and Bun, about 1.1 GiB), and `docker/kakaotalk-desktop/Dockerfile` adds the CLI on top of it, so rebuilding the CLI doesn't push another copy of Wine. By default `Dockerfile` starts from a prebuilt base in a private registry, pinned by digest; build your own base and pass it as `BASE_IMAGE`:
+
 ```bash
-docker build -f docker/kakaotalk-desktop/Dockerfile -t kakaotalk-desktop .
+docker build -f docker/kakaotalk-desktop/Dockerfile.base -t kakaotalk-desktop-base .
+docker build -f docker/kakaotalk-desktop/Dockerfile --build-arg BASE_IMAGE=kakaotalk-desktop-base -t kakaotalk-desktop .
 docker run -d --name kakaotalk -v kakaotalk-data:/data \
   -e VNC_PASSWORD=change-me -p 127.0.0.1:5900:5900 \
   -e ANTHROPIC_API_KEY kakaotalk-desktop
