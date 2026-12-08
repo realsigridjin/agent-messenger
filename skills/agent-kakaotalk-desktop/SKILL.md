@@ -94,7 +94,7 @@ Errors are JSON with a `code` and often a `suggestion`.
 | `screenshot_failed` | the display can't be reached | Check `--display` and that Xvfb is running. |
 | `action_failed` | a UI action failed or a read-only task tried a refused action | Retry once; if it repeats, look at `screenshot`. |
 | `model_refused`, `model_error`, `step_limit` | the model declined, returned a malformed result, or ran out of steps | Retry once, or raise `--max-steps`. |
-| `task_failed` | wrong or unfocused chat, a draft already in the box, a new group window that did not check out, not logged in | Check the chat name and look at the app over VNC. |
+| `task_failed` | wrong or unfocused chat, a message box that could not be emptied, a new group window that did not check out, not logged in | Check the chat name and look at the app over VNC. |
 | `not_found` | no chat or friend has the name, even without 님/씨 or as part of a longer name | Check the name with `chat list --query`. |
 | `ambiguous` | the name could mean several chats or friends | Ask the owner which of the listed names is meant. |
 | `rate_limited` | a send cap was hit | Wait; do not retry in a loop. |

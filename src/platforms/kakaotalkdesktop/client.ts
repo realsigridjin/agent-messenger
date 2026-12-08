@@ -290,8 +290,8 @@ export class KakaoTalkDesktopClient {
    * Send one message. The model only finds and opens the chat and locates the
    * input box (read-only, no Enter). This code then checks that the focused X
    * window is exactly that chat (for the self chat: titled with the profile name a
-   * separate task read, with no friend or chat sharing it), clicks the box and pastes
-   * the text. The model must then see the text in the box; the send is recorded, the
+   * separate task read, with no friend or chat sharing it), clicks the box, empties it
+   * and pastes the text. The model must then see the text in the box; the send is recorded, the
    * box is clicked again and Enter pressed exactly once, with focus, the window under
    * the box and the pointer re-checked between steps and right before Enter. The model
    * then checks the result in that same window, which must keep focus throughout. A name
@@ -448,43 +448,42 @@ export class KakaoTalkDesktopClient {
   /**
    * Pastes `text` into the message box of `target`, a chat window the caller has verified and
    * that `seen` read, and presses Enter exactly once; sends and group creation both go through
-   * here. The box must be empty and inside the window; between the steps focus, the window under
-   * the box and the pointer are checked again, and the caps are checked and the send recorded
-   * under the display lock. Once Enter is pressed nothing reads as "not sent".
+   * here. The box must be inside the window and is emptied before the paste (see clearBox); between
+   * the steps focus, the window under the box and the pointer are checked again, and the caps are
+   * checked and the send recorded under the display lock. A send that stops after the paste and
+   * before Enter empties the box again (see discardDraft). Once Enter is pressed nothing reads as
+   * "not sent".
    */
   private async deliver(target: DesktopWindow, seen: ComposerView, text: string): Promise<KakaoDesktopSendResult> {
-    if (!seen.input_empty) {
-      throw new KakaoDesktopError(
-        `Refusing to send: the message box of "${target.name}" already holds a draft, which Enter would send along.`,
-        'task_failed',
-      )
-    }
     const [x, y] = framePoint(seen.input_box, seen.frame)
-    await this.assertBoxInWindow(target, [x, y], '')
+    await this.assertBoxInWindow(target, [x, y])
 
     // Every send presses Enter under the display lock, so a slot free now is still free at Enter
     // and the text is never pasted only to be refused there.
     this.limiter.check()
-    await this.desktop.click(x, y, 'left', 1)
-    await this.sleep(500)
-    await this.assertStillFocused(target, '')
-    await this.desktop.typeText(text)
-    await this.sleep(700)
-    const pasted = ` The text may still be in the message box of "${target.name}".`
-    await this.assertStillFocused(target, pasted)
-    await this.assertDraftShows(target, text)
-    // The send is recorded first, so nothing but the checks below runs between the last of them and
-    // Enter. A send refused from here on still counts against the caps.
-    await this.limiter.reserve()
-    // X11 tells which top-level window has focus, not which control inside a Wine window does. So
-    // the box the model just saw holding the text is clicked again right before Enter, and then
-    // the window under it, the focused window and the pointer are checked once more.
-    await this.assertBoxInWindow(target, [x, y], pasted)
-    await this.desktop.click(x, y, 'left', 1)
-    await this.assertStillFocused(target, pasted)
-    const [px, py] = await this.desktop.cursorPosition()
-    if (px !== x || py !== y) {
-      throw new KakaoDesktopError(`Refusing to send: the pointer moved off the message box.${pasted}`, 'task_failed')
+    await this.clearBox(target, [x, y], seen.input_empty)
+    try {
+      await this.desktop.typeText(text)
+      await this.sleep(700)
+      await this.assertStillFocused(target)
+      await this.assertDraftShows(target, text)
+      // The send is recorded first, so nothing but the checks below runs between the last of them and
+      // Enter. A send refused from here on still counts against the caps.
+      await this.limiter.reserve()
+      // X11 tells which top-level window has focus, not which control inside a Wine window does. So
+      // the box the model just saw holding the text is clicked again right before Enter, and then
+      // the window under it, the focused window and the pointer are checked once more.
+      await this.assertBoxInWindow(target, [x, y])
+      await this.desktop.click(x, y, 'left', 1)
+      await this.assertStillFocused(target)
+      const [px, py] = await this.desktop.cursorPosition()
+      if (px !== x || py !== y) {
+        throw new KakaoDesktopError('Refusing to send: the pointer moved off the message box.', 'task_failed')
+      }
+    } catch (err) {
+      const note = await this.discardDraft(target, [x, y])
+      if (err instanceof Error) err.message += note
+      throw err
     }
 
     let after: z.infer<typeof composerParser>
@@ -525,6 +524,7 @@ export class KakaoTalkDesktopClient {
    * window is closed by the caller, not by the model, so that the second check still sees it.
    */
   private async readAfterSend(target: DesktopWindow): Promise<z.infer<typeof composerParser>> {
+    await this.clearView(target)
     await this.assertReadingTarget(target)
     const { result } = await this.run({
       instruction: `The chat window "${target.name}" is open and focused. Report the last ${RECENT_BUBBLES} message bubbles and whether the message input box is now empty. Do not click, type or press any key, and leave the window open.`,
@@ -560,19 +560,11 @@ export class KakaoTalkDesktopClient {
     keepOpen: boolean,
   ): Promise<{ result: KakaoDesktopFileSendResult; view: ComposerView | null }> {
     const file = basename(path)
-    if (!seen.input_empty) {
-      throw new KakaoDesktopError(
-        `Refusing to send: the message box of "${target.name}" already holds a draft.`,
-        'task_failed',
-      )
-    }
     const [x, y] = framePoint(seen.input_box, seen.frame)
-    await this.assertBoxInWindow(target, [x, y], '')
+    await this.assertBoxInWindow(target, [x, y])
     this.limiter.check()
     const before = new Set(await this.desktop.visibleWindowIds())
-    await this.desktop.click(x, y, 'left', 1)
-    await this.sleep(500)
-    await this.assertStillFocused(target, '')
+    await this.clearBox(target, [x, y], seen.input_empty)
     await this.desktop.pasteFile(path)
     await this.sleep(1500)
 
@@ -590,11 +582,11 @@ export class KakaoTalkDesktopClient {
       }
       button = await this.readSendDialog(target, file)
       await this.assertButtonIn(dialog, button)
-      await this.assertStillFocused(dialog, '')
+      await this.assertStillFocused(dialog)
       // Recorded before the click, as a message is before Enter; a send refused from here on still counts.
       await this.limiter.reserve()
       await this.assertButtonIn(dialog, button)
-      await this.assertStillFocused(dialog, '')
+      await this.assertStillFocused(dialog)
     } catch (err) {
       if (err instanceof KakaoDesktopError) err.message += await this.cancelDialog(target, before)
       throw err
@@ -750,20 +742,79 @@ export class KakaoTalkDesktopClient {
   }
 
   /** Aborts unless the point reported as the input box is inside the target window, not covered by another. */
-  private async assertBoxInWindow(target: DesktopWindow, [x, y]: [number, number], note: string): Promise<void> {
+  private async assertBoxInWindow(target: DesktopWindow, [x, y]: [number, number]): Promise<void> {
     const under = await this.desktop.windowAt(x, y)
     if (under !== null && under.id === target.id) return
     throw new KakaoDesktopError(
-      `Refusing to send: the input box the model reported is not inside the "${target.name}" window.${note}`,
+      `Refusing to send: the input box the model reported is not inside the "${target.name}" window.`,
       'task_failed',
     )
   }
 
-  /** Aborts unless the message box shows the pasted text, that is, the paste reached the composer. */
-  private async assertDraftShows(target: DesktopWindow, text: string): Promise<void> {
-    const pasted = ` Enter was not pressed; the text may still be in the message box of "${target.name}".`
+  /**
+   * Clicks the message box of `target` and empties it with Ctrl+A and Delete before anything is
+   * pasted. KakaoTalk keeps a chat's unsent text, and only this client types into the app, so text
+   * in the box is what an earlier send left there when it stopped after its paste; it is deleted
+   * rather than sent along with the new text, which a reading that contains the new text would not
+   * tell apart. When the reading of the chat saw text in the box (`seenEmpty` false), the box is read
+   * again and must now be empty, with the chat still focused after that reading; otherwise nothing
+   * is pasted.
+   */
+  private async clearBox(target: DesktopWindow, [x, y]: [number, number], seenEmpty: boolean): Promise<void> {
+    await this.desktop.click(x, y, 'left', 1)
+    await this.sleep(500)
+    await this.assertStillFocused(target)
+    await this.desktop.key('ctrl+a')
+    await this.desktop.key('Delete')
+    if (!seenEmpty) {
+      const left = await this.readDraft(target)
+      if (norm(left) !== '') {
+        throw new KakaoDesktopError(
+          `Refusing to send: the message box of "${target.name}" still shows "${left}" after it was cleared. Nothing was pasted.`,
+          'task_failed',
+        )
+      }
+      await this.assertStillFocused(target)
+    }
+  }
+
+  /**
+   * After a send stopped between its paste and Enter: clicks the message box again and deletes what
+   * is in it, so no draft is left behind. Keys go only to the verified chat window, with focus on it
+   * and the box itself under the pointer; otherwise nothing is pressed, and the next send empties the
+   * box before it pastes (see clearBox). Returns what to add to the refusal.
+   */
+  private async discardDraft(target: DesktopWindow, [x, y]: [number, number]): Promise<string> {
+    const kept = ` Enter was not pressed. The text may still be in the message box of "${target.name}"; the next send empties it before pasting.`
+    try {
+      if ((await this.focusMove(target)) !== null) return kept
+      const under = await this.desktop.windowAt(x, y)
+      if (under === null || under.id !== target.id) return kept
+      await this.desktop.click(x, y, 'left', 1)
+      if ((await this.focusMove(target)) !== null) return kept
+      await this.desktop.key('ctrl+a')
+      await this.desktop.key('Delete')
+      return ` Enter was not pressed, and the message box of "${target.name}" was cleared.`
+    } catch (err) {
+      return `${kept} Clearing it failed: ${(err as Error).message}`
+    }
+  }
+
+  /**
+   * Clears what covers `target` before the model reads it, without clicking or typing: the pointer
+   * moves off the message box onto the title bar, so a tooltip shown for the control under it closes,
+   * and popups the app drew above the window (balloons, promotions) go underneath it.
+   */
+  private async clearView(target: DesktopWindow): Promise<void> {
+    await this.desktop.move(target.x + Math.round(target.width / 2), target.y + 10)
+    await this.desktop.lowerPopupsAbove(target)
+  }
+
+  /** The text the model reads in the message box of the focused chat window `target`, '' when it is empty. */
+  private async readDraft(target: DesktopWindow): Promise<string> {
+    await this.clearView(target)
     const { result } = await this.run({
-      instruction: `The chat window "${target.name}" is focused and text was just pasted into it. Report the text in its message input box at the bottom exactly as shown, or an empty string if the box is empty. Do not click, type or press any key.`,
+      instruction: `The chat window "${target.name}" is focused. Report the text in its message input box at the bottom exactly as shown, or an empty string if the box is empty. A tooltip, balloon or popup over the window is not part of the box: zoom into the box when something overlaps it. Do not click, type or press any key.`,
       resultSchema: {
         type: 'object',
         properties: { draft: { type: 'string' } },
@@ -772,22 +823,23 @@ export class KakaoTalkDesktopClient {
       },
       resultParser: z.object({ draft: z.string() }),
       readOnly: true,
-    }).catch((err: unknown) => {
-      // A failed reading, a rate limit included, leaves the pasted text behind for the next send to refuse.
-      if (err instanceof KakaoDesktopError) err.message += pasted
-      throw err
     })
-    if (sameText(text, result.draft)) return
+    return result.draft
+  }
+
+  /** Aborts unless the message box shows the pasted text, that is, the paste reached the composer. */
+  private async assertDraftShows(target: DesktopWindow, text: string): Promise<void> {
+    if (sameText(text, await this.readDraft(target))) return
     throw new KakaoDesktopError(
-      `Refusing to send: the message box of "${target.name}" does not show the pasted text, so the paste went to another control. Enter was not pressed; the text may be in another field of that window.`,
+      `Refusing to send: the message box of "${target.name}" does not show the pasted text, so the paste may have gone to another field of that window.`,
       'task_failed',
     )
   }
 
   /** Aborts when another window took focus or the chat window moved since it was verified. */
-  private async assertStillFocused(target: DesktopWindow, note: string): Promise<void> {
+  private async assertStillFocused(target: DesktopWindow): Promise<void> {
     const moved = await this.focusMove(target)
-    if (moved !== null) throw new KakaoDesktopError(`Refusing to send: ${moved}.${note}`, 'task_failed')
+    if (moved !== null) throw new KakaoDesktopError(`Refusing to send: ${moved}.`, 'task_failed')
   }
 
   /** Aborts the check after Enter when the window it reads may not be the chat that got the text. */

@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
+import type { LowerWindow } from './desktop-stacking'
 import { KakaoDesktopError } from './types'
 
 export type MouseButton = 'left' | 'right' | 'middle'
@@ -43,6 +44,11 @@ export interface DesktopController {
   activeWindow(): Promise<DesktopWindow | null>
   /** Ids of the app windows visible now, the same ids `windowAt` and `activeWindow` give. */
   visibleWindowIds(): Promise<string[]>
+  /**
+   * Puts every popup stacked above the app window `over` (a tooltip, balloon or promotion the app
+   * drew on top) underneath the app's windows, without sending the app any input.
+   */
+  lowerPopupsAbove(over: DesktopWindow): Promise<void>
 }
 
 export interface ExecResult {
@@ -198,6 +204,8 @@ export class X11Controller implements DesktopController {
   constructor(
     private readonly display: string = process.env.DISPLAY ?? ':99',
     private readonly exec: Exec = execFile,
+    /** XLowerWindow; loaded from desktop-stacking (bun:ffi) on first use unless given. */
+    private readonly lower?: LowerWindow,
   ) {
     this.env = { ...process.env, DISPLAY: display }
   }
@@ -389,6 +397,28 @@ export class X11Controller implements DesktopController {
     }
     const visible = new Set(res.stdout.toString('utf8').split('\n').filter(Boolean))
     return (await this.clientIds()).filter((id) => visible.has(id))
+  }
+
+  /**
+   * Lowers each viewable override-redirect window stacked above the top-level window of `over`. Wine
+   * maps the app's captionless popups (tooltips, balloons, promotions) as override-redirect windows,
+   * which no window manager can close or restack and which cover what the model reads; the app's
+   * managed windows, other chats included, are left alone. A popup that closed in the meantime is
+   * skipped.
+   */
+  async lowerPopupsAbove(over: DesktopWindow): Promise<void> {
+    const topOf = topLevelWindows((await this.run('xwininfo', ['-root', '-tree'])).toString('utf8'))
+    const frame = topOf.get(over.id)
+    if (frame === undefined) return
+    // xwininfo prints the root's children top-most first.
+    const tops = [...new Set(topOf.values())]
+    for (const id of tops.slice(0, tops.indexOf(frame))) {
+      const info = await this.exec('xwininfo', ['-id', id], { env: this.env })
+      const out = info.stdout.toString('utf8')
+      if (info.code !== 0 || !/Override Redirect State: yes/.test(out) || !/Map State: IsViewable/.test(out)) continue
+      const lower = this.lower ?? (await import('./desktop-stacking')).lowerWindow
+      lower(this.display, id)
+    }
   }
 
   private async describeWindow(id: string): Promise<DesktopWindow> {

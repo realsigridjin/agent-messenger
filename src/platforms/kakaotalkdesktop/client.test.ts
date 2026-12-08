@@ -74,6 +74,8 @@ const after = (...recent: unknown[]) => finish({ recent, input_empty: true })
 const drafted = (draft: string) => finish({ draft })
 const keyboardTouched = (desktop: FakeDesktop) => desktop.calls.some((c) => c.op === 'typeText' || c.op === 'key')
 const keys = (desktop: FakeDesktop) => desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])
+/** The keys that empty the message box: before every paste, and again when a send stops before Enter. */
+const CLEAR = ['ctrl+a', 'Delete']
 
 describe('sameChat', () => {
   it('needs the exact name, apart from Unicode form and runs of spaces', () => {
@@ -224,11 +226,18 @@ describe('KakaoTalkDesktopClient', () => {
     const res = await client.sendMessage(CHAT, '테스트 메시지')
     expect(res).toEqual({ chat: CHAT, requested: CHAT, text: '테스트 메시지', sent: true, observed: '테스트 메시지' })
     const ops = desktop.calls.filter((c) => c.op !== 'screenshot')
+    // The pointer rests on the title bar while the model reads the window.
     expect(ops).toEqual([
       { op: 'click', args: [960, 1050, 'left', 1, undefined] },
+      { op: 'key', args: ['ctrl+a', undefined] },
+      { op: 'key', args: ['Delete', undefined] },
       { op: 'typeText', args: ['테스트 메시지'] },
+      { op: 'move', args: [960, 10] },
+      { op: 'lowerPopupsAbove', args: ['2'] },
       { op: 'click', args: [960, 1050, 'left', 1, undefined] },
       { op: 'key', args: ['Return', undefined] },
+      { op: 'move', args: [960, 10] },
+      { op: 'lowerPopupsAbove', args: ['2'] },
       { op: 'key', args: ['Escape', undefined] },
     ])
     expect(api.requests).toHaveLength(3)
@@ -268,7 +277,7 @@ describe('KakaoTalkDesktopClient', () => {
     desktop.windows = [chatWindow(PROFILE), MAIN_WINDOW]
     desktop.active = [chatWindow(PROFILE)]
     expect(await client.sendMessage(SELF_CHAT, 'x')).toMatchObject({ chat: PROFILE, sent: true })
-    expect(keys(desktop)).toEqual(['Return', 'Escape'])
+    expect(keys(desktop)).toEqual([...CLEAR, 'Return', 'Escape'])
   })
 
   it('refuses 나와의 채팅 when the model does not verify the self chat', async () => {
@@ -315,20 +324,24 @@ describe('KakaoTalkDesktopClient', () => {
     const { client, desktop } = setup([opened], { ...roomy, maxSendsPerHour: 1 })
     // Recipient check, after the click, then before Enter: another window took focus.
     desktop.active = [chatWindow(CHAT), chatWindow(CHAT), chatWindow('가족 단톡', '3')]
+    // No key goes to the window that took focus: the next send empties the box first.
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({
       code: 'task_failed',
-      message: expect.stringContaining('may still be in the message box'),
+      message: expect.stringContaining('the next send empties it before pasting'),
     })
     expect(desktop.calls.some((c) => c.op === 'typeText')).toBe(true)
-    expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+    expect(keys(desktop)).toEqual(CLEAR)
   })
 
-  it('does not press Enter when the message box does not show the pasted text', async () => {
+  it('does not press Enter when the message box does not show the pasted text, and empties the box', async () => {
     // The paste went to another control of the right window, such as its search field.
     const { client, desktop } = setup([opened, drafted('')], { ...roomy, maxSendsPerHour: 1 })
-    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({
+      code: 'task_failed',
+      message: expect.stringContaining(`the message box of "${CHAT}" was cleared`),
+    })
     expect(desktop.calls.some((c) => c.op === 'typeText')).toBe(true)
-    expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+    expect(keys(desktop)).toEqual([...CLEAR, ...CLEAR])
   })
 
   it('does not press Enter when focus moves after the box was seen holding the text', async () => {
@@ -336,7 +349,7 @@ describe('KakaoTalkDesktopClient', () => {
     // Recipient check, after the click, after the paste, then after the click right before Enter.
     desktop.active = [chatWindow(CHAT), chatWindow(CHAT), chatWindow(CHAT), chatWindow('가족 단톡', '3')]
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
-    expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+    expect(keys(desktop)).toEqual(CLEAR)
   })
 
   it('does not click the box again or press Enter when a window covers it after the paste', async () => {
@@ -346,7 +359,7 @@ describe('KakaoTalkDesktopClient', () => {
     }
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
     expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(1)
-    expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+    expect(keys(desktop)).toEqual(CLEAR)
   })
 
   it('does not press Enter when focus moves while the send is being recorded', async () => {
@@ -357,7 +370,7 @@ describe('KakaoTalkDesktopClient', () => {
       desktop.active = [chatWindow('가족 단톡', '3')]
     }
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
-    expect(keys(desktop)).toEqual([])
+    expect(keys(desktop)).toEqual(CLEAR)
   })
 
   it('does not press Enter when the box shows other text than a message of only symbols', async () => {
@@ -368,7 +381,7 @@ describe('KakaoTalkDesktopClient', () => {
     ] as const) {
       const { client, desktop } = setup([opened, drafted(draft)])
       await expect(client.sendMessage(CHAT, text)).rejects.toMatchObject({ code: 'task_failed' })
-      expect(keys(desktop)).toEqual([])
+      expect(keys(desktop)).toEqual([...CLEAR, ...CLEAR])
     }
   })
 
@@ -394,7 +407,7 @@ describe('KakaoTalkDesktopClient', () => {
       expect(res.unconfirmed).toContain('focus moved')
       expect(api.requests).toHaveLength(reads)
       // No Escape into the window that took focus.
-      expect(keys(desktop)).toEqual(['Return'])
+      expect(keys(desktop)).toEqual([...CLEAR, 'Return'])
     }
   })
 
@@ -402,7 +415,7 @@ describe('KakaoTalkDesktopClient', () => {
     const { client, desktop } = setup([opened, drafted('x')])
     desktop.cursorPosition = async () => [10, 10]
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
-    expect(desktop.calls.some((c) => c.op === 'key')).toBe(false)
+    expect(keys(desktop)).toEqual([...CLEAR, ...CLEAR])
   })
 
   it('does not paste when the chat window moved after the click', async () => {
@@ -539,14 +552,14 @@ describe('KakaoTalkDesktopClient', () => {
     const res = await client.sendMessage(CHAT, 'x')
     expect(res).toMatchObject({ chat: CHAT, sent: false, observed: null })
     expect(res.unconfirmed).toContain('may have been posted')
-    expect(desktop.calls.filter((c) => c.op === 'key')).toHaveLength(1)
+    expect(keys(desktop)).toEqual([...CLEAR, 'Return'])
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
   })
 
   it('reports an unconfirmed send when pressing Enter or the wait after it fails', async () => {
     const enter = setup([opened, drafted('x')], { ...roomy, maxSendsPerHour: 1 })
-    enter.desktop.key = async () => {
-      throw new Error('xdotool timed out')
+    enter.desktop.key = async (combo) => {
+      if (combo === 'Return') throw new Error('xdotool timed out')
     }
     const res = await enter.client.sendMessage(CHAT, 'x')
     expect(res).toMatchObject({ sent: false, observed: null })
@@ -564,19 +577,53 @@ describe('KakaoTalkDesktopClient', () => {
     expect((await sleepy.sendMessage(CHAT, 'x')).unconfirmed).toContain('interrupted')
   })
 
-  it('refuses to send when the message box already holds a draft', async () => {
-    const { client, desktop } = setup([
-      finish({
-        found: true,
-        chat_title: CHAT,
-        is_self_chat: false,
-        input_box: [640, 700],
-        input_empty: false,
-        recent: [],
-      }),
-    ])
-    await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
-    expect(desktop.calls.some((c) => c.op === 'click') || keyboardTouched(desktop)).toBe(false)
+  describe('a draft in the message box', () => {
+    /** The chat as read when an earlier send stopped after its paste and left its text in the box. */
+    const leftOver = finish({
+      found: true,
+      chat_title: CHAT,
+      is_self_chat: false,
+      input_box: [640, 700],
+      input_empty: false,
+      recent: [A],
+    })
+    const typed = (desktop: FakeDesktop) =>
+      desktop.calls.filter((c) => c.op === 'typeText' || c.op === 'key').map((c) => c.args[0])
+
+    it('is emptied and checked before the paste, and the message is sent once', async () => {
+      const { client, desktop, api } = setup([leftOver, drafted(''), drafted('x'), after(A, mine('x'))])
+      expect(await client.sendMessage(CHAT, 'x')).toMatchObject({ sent: true, observed: 'x' })
+      expect(typed(desktop)).toEqual([...CLEAR, 'x', 'Return', 'Escape'])
+      // The chat, the box after clearing, the box after the paste, the chat after Enter.
+      expect(api.requests).toHaveLength(4)
+    })
+
+    it('stops before the paste when the box cannot be emptied, and records nothing', async () => {
+      const { client, desktop, limiter } = setup([leftOver, drafted('x')], { ...roomy, maxSendsPerHour: 1 })
+      await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({
+        code: 'task_failed',
+        message: expect.stringContaining('Nothing was pasted'),
+      })
+      expect(typed(desktop)).toEqual(CLEAR)
+      expect(() => limiter.check()).not.toThrow()
+    })
+
+    it('is emptied when the send stops after the paste, so the retry sends the text once', async () => {
+      const unsure = reply([toolUse('finish', { success: false, note: 'a balloon covers the box', result: {} }, null)])
+      const { client, desktop, limiter } = setup([opened, unsure, opened, drafted('x'), after(A, mine('x'))], {
+        ...roomy,
+        maxSendsPerHour: 1,
+      })
+      await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({
+        code: 'task_failed',
+        message: expect.stringContaining(`Enter was not pressed, and the message box of "${CHAT}" was cleared`),
+      })
+      expect(typed(desktop)).toEqual([...CLEAR, 'x', ...CLEAR])
+      // Nothing was recorded: the only slot of the hour is still free for the retry.
+      expect(() => limiter.check()).not.toThrow()
+      expect(await client.sendMessage(CHAT, 'x')).toMatchObject({ sent: true })
+      expect(keys(desktop).filter((k) => k === 'Return')).toHaveLength(1)
+    })
   })
 
   it('rate-limits before any model call', async () => {
@@ -603,7 +650,7 @@ describe('KakaoTalkDesktopClient', () => {
     expect((await client.sendMessage(CHAT, 'x')).sent).toBe(true)
   })
 
-  it('says the text may be left in the box when the model is rate limited after the paste', async () => {
+  it('empties the box when the model is rate limited after the paste', async () => {
     const { client, api, desktop } = setup([opened])
     const create = api.messages.create
     api.messages.create = async (params) => {
@@ -614,8 +661,8 @@ describe('KakaoTalkDesktopClient', () => {
     }
     const error = await client.sendMessage(CHAT, 'x').catch((e: KakaoDesktopError) => e)
     expect(error).toMatchObject({ code: 'rate_limited' })
-    expect((error as KakaoDesktopError).message).toContain(`the text may still be in the message box of "${CHAT}"`)
-    expect(keys(desktop)).toEqual([])
+    expect((error as KakaoDesktopError).message).toContain(`the message box of "${CHAT}" was cleared`)
+    expect(keys(desktop)).toEqual([...CLEAR, ...CLEAR])
   })
 
   it('checks the caps again under the display lock, so a send that waited for it cannot exceed them', async () => {
@@ -645,7 +692,7 @@ describe('KakaoTalkDesktopClient', () => {
     await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'rate_limited' })
     expect(await first).toMatchObject({ sent: true })
     expect(desktop.calls.filter((c) => c.op === 'typeText')).toHaveLength(1)
-    expect(keys(desktop)).toEqual(['Return', 'Escape'])
+    expect(keys(desktop)).toEqual([...CLEAR, 'Return', 'Escape'])
   })
 
   it('measures the send gap from Enter, not from when the send started', async () => {
@@ -748,8 +795,12 @@ describe('sendFile', () => {
     })
     expect(ops(desktop)).toEqual([
       ['click', 960, 1050],
+      ['key', 'ctrl+a', undefined],
+      ['key', 'Delete', undefined],
       ['pasteFile', pasted],
       ['click', ...BUTTON],
+      ['move', 960, 10],
+      ['lowerPopupsAbove', '2'],
       ['key', 'Escape', undefined],
     ])
     expect(pasted.endsWith('/beach.png')).toBe(true)
@@ -837,7 +888,7 @@ describe('sendFile', () => {
       code: 'task_failed',
       message: expect.stringContaining('no send dialog opened'),
     })
-    expect(keys(desktop)).toEqual([])
+    expect(keys(desktop)).toEqual(CLEAR)
   })
 
   it('refuses when the send button the model reports is outside the dialog', async () => {
@@ -873,15 +924,25 @@ describe('sendFile', () => {
     // The file first, the chat left open, then the caption, and the window closed once at the end.
     expect(ops(desktop).map(([op]) => op)).toEqual([
       'click',
+      'key',
+      'key',
       'pasteFile',
       'click',
-      'click',
-      'typeText',
+      'move',
+      'lowerPopupsAbove',
       'click',
       'key',
+      'key',
+      'typeText',
+      'move',
+      'lowerPopupsAbove',
+      'click',
+      'key',
+      'move',
+      'lowerPopupsAbove',
       'key',
     ])
-    expect(keys(desktop)).toEqual(['Return', 'Escape'])
+    expect(keys(desktop)).toEqual([...CLEAR, ...CLEAR, 'Return', 'Escape'])
     // 20 s after the file's send was recorded, less the 3 s waited for its bubble.
     expect(waits).toContain(17_000)
   })
@@ -895,7 +956,7 @@ describe('sendFile', () => {
       caption: { sent: false, error: expect.stringContaining('not confirmed') },
     })
     expect(unseen.desktop.calls.some((c) => c.op === 'typeText')).toBe(false)
-    expect(keys(unseen.desktop)).toEqual(['Escape'])
+    expect(keys(unseen.desktop)).toEqual([...CLEAR, 'Escape'])
 
     const refused = setup([opened, dialogRead(), after(A, photo), drafted('')])
     withDialog(refused.desktop)
