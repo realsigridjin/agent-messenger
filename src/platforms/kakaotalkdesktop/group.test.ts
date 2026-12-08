@@ -121,9 +121,13 @@ describe('createGroupChat', () => {
       { op: 'click', args: [900, 180, 'left', 1, undefined] }, // 일반채팅
       { op: 'click', args: [500, 1050, 'left', 1, undefined] }, // 확인
       { op: 'click', args: [1601, 1050, 'left', 1, undefined] },
+      { op: 'key', args: ['ctrl+a', undefined] }, // empties the message box before the paste
+      { op: 'key', args: ['Delete', undefined] },
       { op: 'typeText', args: ['다들 안녕'] },
+      { op: 'move', args: [1620, 10] }, // the pointer rests on the title bar while the model reads
       { op: 'click', args: [1601, 1050, 'left', 1, undefined] },
       { op: 'key', args: ['Return', undefined] },
+      { op: 'move', args: [1620, 10] },
       { op: 'key', args: ['Escape', undefined] }, // closes the new chat after the check
     ])
   })
