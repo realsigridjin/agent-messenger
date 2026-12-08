@@ -45,7 +45,7 @@ export function fullScreenWindowAboveOthers(tree: string, screen: { width: numbe
   return index >= 0 && index < windows.length - 1 ? windows[index]!.id : null
 }
 
-type LowerWindow = (display: string, id: string) => void
+export type LowerWindow = (display: string, id: string) => void
 
 /**
  * Lowers Wine's desktop window to the bottom when it sits above another window. Returns its id when it

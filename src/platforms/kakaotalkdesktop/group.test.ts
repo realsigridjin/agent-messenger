@@ -125,9 +125,11 @@ describe('createGroupChat', () => {
       { op: 'key', args: ['Delete', undefined] },
       { op: 'typeText', args: ['다들 안녕'] },
       { op: 'move', args: [1620, 10] }, // the pointer rests on the title bar while the model reads
+      { op: 'lowerPopupsAbove', args: ['8'] }, // and popups above the chat go underneath it
       { op: 'click', args: [1601, 1050, 'left', 1, undefined] },
       { op: 'key', args: ['Return', undefined] },
       { op: 'move', args: [1620, 10] },
+      { op: 'lowerPopupsAbove', args: ['8'] },
       { op: 'key', args: ['Escape', undefined] }, // closes the new chat after the check
     ])
   })

@@ -218,6 +218,42 @@ describe('X11Controller', () => {
     expect(await new X11Controller(':1', none).visibleWindowIds()).toEqual([])
   })
 
+  it('lowers only the viewable override-redirect windows stacked above the window it is given', async () => {
+    const tree = `xwininfo: Window id: 0x1e3 (the root window) (has no name)
+
+  Root window id: 0x1e3 (the root window) (has no name)
+  Parent window id: 0x0 (none)
+     6 children:
+     0xe00001 (has no name): ()  200x100+500+300  +500+300
+     0xe00002 (has no name): ()  1x1+0+0  +0+0
+     0xe00003 (has no name): ()  120x40+600+600  +600+600
+     0x200031 (has no name): ()  394x664+40+58  +40+58
+     0x200021 (has no name): ()  394x664+443+58  +443+58
+        1 child:
+        0xc00004 "카카오톡": ("kakaotalk.exe" "kakaotalk.exe")  392x642+1+21  +444+79
+     0xe00009 (has no name): ()  200x100+500+300  +500+300
+`
+    // A balloon, a hidden popup, a tooltip that closed after the tree was read, another chat's frame,
+    // the target's frame, and a popup under it.
+    const info: Record<string, string | null> = {
+      '14680065': 'Map State: IsViewable\n  Override Redirect State: yes',
+      '14680066': 'Map State: IsUnMapped\n  Override Redirect State: yes',
+      '14680067': null,
+      '2097201': 'Map State: IsViewable\n  Override Redirect State: no',
+      '14680073': 'Map State: IsViewable\n  Override Redirect State: yes',
+    }
+    const exec: Exec = async (_cmd, args) => {
+      const out = args[0] === '-root' ? tree : info[args[1]!]
+      return out === null || out === undefined
+        ? { code: 1, stdout: Buffer.from(''), stderr: 'BadWindow' }
+        : { code: 0, stdout: Buffer.from(out), stderr: '' }
+    }
+    const lowered: [string, string][] = []
+    const desktop = new X11Controller(':1', exec, (display, id) => lowered.push([display, id]))
+    await desktop.lowerPopupsAbove({ id: '12582916', name: '카카오톡', x: 443, y: 58, width: 394, height: 664 })
+    expect(lowered).toEqual([[':1', '14680065']])
+  })
+
   it('raises action_failed on a non-zero exit', async () => {
     const { exec } = recorder(1)
     await expect(new X11Controller(':1', exec).key('Return')).rejects.toBeInstanceOf(KakaoDesktopError)

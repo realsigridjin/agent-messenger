@@ -233,9 +233,11 @@ describe('KakaoTalkDesktopClient', () => {
       { op: 'key', args: ['Delete', undefined] },
       { op: 'typeText', args: ['테스트 메시지'] },
       { op: 'move', args: [960, 10] },
+      { op: 'lowerPopupsAbove', args: ['2'] },
       { op: 'click', args: [960, 1050, 'left', 1, undefined] },
       { op: 'key', args: ['Return', undefined] },
       { op: 'move', args: [960, 10] },
+      { op: 'lowerPopupsAbove', args: ['2'] },
       { op: 'key', args: ['Escape', undefined] },
     ])
     expect(api.requests).toHaveLength(3)
@@ -798,6 +800,7 @@ describe('sendFile', () => {
       ['pasteFile', pasted],
       ['click', ...BUTTON],
       ['move', 960, 10],
+      ['lowerPopupsAbove', '2'],
       ['key', 'Escape', undefined],
     ])
     expect(pasted.endsWith('/beach.png')).toBe(true)
@@ -926,14 +929,17 @@ describe('sendFile', () => {
       'pasteFile',
       'click',
       'move',
+      'lowerPopupsAbove',
       'click',
       'key',
       'key',
       'typeText',
       'move',
+      'lowerPopupsAbove',
       'click',
       'key',
       'move',
+      'lowerPopupsAbove',
       'key',
     ])
     expect(keys(desktop)).toEqual([...CLEAR, ...CLEAR, 'Return', 'Escape'])

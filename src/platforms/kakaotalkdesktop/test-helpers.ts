@@ -81,6 +81,9 @@ export class FakeDesktop implements DesktopController {
   async activeWindow() {
     return (this.active.length > 1 ? this.active.shift() : this.active[0]) ?? null
   }
+  async lowerPopupsAbove(over: DesktopWindow) {
+    this.log('lowerPopupsAbove', over.id)
+  }
 }
 
 let n = 0

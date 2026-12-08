@@ -524,7 +524,7 @@ export class KakaoTalkDesktopClient {
    * window is closed by the caller, not by the model, so that the second check still sees it.
    */
   private async readAfterSend(target: DesktopWindow): Promise<z.infer<typeof composerParser>> {
-    await this.park(target)
+    await this.clearView(target)
     await this.assertReadingTarget(target)
     const { result } = await this.run({
       instruction: `The chat window "${target.name}" is open and focused. Report the last ${RECENT_BUBBLES} message bubbles and whether the message input box is now empty. Do not click, type or press any key, and leave the window open.`,
@@ -801,17 +801,18 @@ export class KakaoTalkDesktopClient {
   }
 
   /**
-   * Moves the pointer off the message box onto the title bar of `target` before the model reads the
-   * window. A tooltip or balloon the app shows while the pointer rests on or near a control closes
-   * once the pointer leaves, so it does not cover what is read. Nothing is clicked.
+   * Clears what covers `target` before the model reads it, without clicking or typing: the pointer
+   * moves off the message box onto the title bar, so a tooltip shown for the control under it closes,
+   * and popups the app drew above the window (balloons, promotions) go underneath it.
    */
-  private async park(target: DesktopWindow): Promise<void> {
+  private async clearView(target: DesktopWindow): Promise<void> {
     await this.desktop.move(target.x + Math.round(target.width / 2), target.y + 10)
+    await this.desktop.lowerPopupsAbove(target)
   }
 
   /** The text the model reads in the message box of the focused chat window `target`, '' when it is empty. */
   private async readDraft(target: DesktopWindow): Promise<string> {
-    await this.park(target)
+    await this.clearView(target)
     const { result } = await this.run({
       instruction: `The chat window "${target.name}" is focused. Report the text in its message input box at the bottom exactly as shown, or an empty string if the box is empty. A tooltip, balloon or popup over the window is not part of the box: zoom into the box when something overlaps it. Do not click, type or press any key.`,
       resultSchema: {
