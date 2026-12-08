@@ -87,6 +87,13 @@ export interface KakaoDesktopChatRead {
   messages: KakaoDesktopMessage[]
 }
 
+/**
+ * The check that left a send unconfirmed: the message box was not empty afterwards, the last bubble
+ * read afterwards is not the text sent (or not a photo or file bubble, for a file), or the chat shows
+ * no more copies of it among the last bubbles than before the send.
+ */
+export type KakaoDesktopUnconfirmedCheck = 'input_not_empty' | 'last_bubble_not_sent_text' | 'no_new_copy'
+
 export interface KakaoDesktopSendResult {
   /** The title of the chat window that got the message: the chat the name resolved to. */
   chat: string
@@ -106,6 +113,8 @@ export interface KakaoDesktopSendResult {
    * check the chat before retrying.
    */
   unconfirmed?: string
+  /** Set with `unconfirmed` when the chat was read after Enter: which check failed. */
+  unconfirmed_check?: KakaoDesktopUnconfirmedCheck
 }
 
 /** The bubble a sent file makes: `[photo]` for an image, `[file]` for a document (see schemas.ts). */
@@ -119,6 +128,7 @@ export interface KakaoDesktopCaptionResult {
   observed: string | null
   /** Enter was pressed but the bubble was not seen: the caption may be posted. */
   unconfirmed?: string
+  unconfirmed_check?: KakaoDesktopUnconfirmedCheck
   /** The caption was not sent: why (a refused check, a send cap, or the file itself was not confirmed). */
   error?: string
 }
@@ -137,6 +147,7 @@ export interface KakaoDesktopFileSendResult {
   observed: string | null
   /** Set when `sent` is false: the send button was clicked, so the file may be posted; look before retrying. */
   unconfirmed?: string
+  unconfirmed_check?: KakaoDesktopUnconfirmedCheck
   /** Present when a caption was asked for; it is sent only after the file is confirmed. */
   caption?: KakaoDesktopCaptionResult
 }
@@ -162,6 +173,7 @@ export interface KakaoDesktopGroupResult {
   observed: string | null
   /** Set when Enter was pressed but the bubble was not seen: the group may exist; look before retrying. */
   unconfirmed?: string
+  unconfirmed_check?: KakaoDesktopUnconfirmedCheck
 }
 
 export interface KakaoDesktopUsage {

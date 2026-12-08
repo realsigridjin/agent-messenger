@@ -34,6 +34,7 @@ import {
   type KakaoDesktopMessage,
   type KakaoDesktopRunResult,
   type KakaoDesktopSendResult,
+  type KakaoDesktopUnconfirmedCheck,
   type KakaoDesktopUsage,
 } from './types'
 
@@ -504,17 +505,18 @@ export class KakaoTalkDesktopClient {
       }
     }
     const last = after.recent.at(-1)
-    const sent = after.input_empty && confirmsNewBubble(text, seen.recent, after.recent)
+    const failed = after.input_empty ? missingNewBubble(text, seen.recent, after.recent) : 'input_not_empty'
+    const sent = failed === null
     // The bubble that confirms the send is this account's, whatever sender the model read on it.
     const observed = last !== undefined && (sent || last.sender === 'me') ? last.text : null
-    if (sent) return { chat: target.name, text, sent: true, observed }
+    if (failed === null) return { chat: target.name, text, sent: true, observed }
     return {
       chat: target.name,
       text,
       sent: false,
       observed,
-      unconfirmed:
-        'Enter was pressed, but no new bubble with this text was seen after the ones read before sending. The message may have been posted; look at the chat before retrying.',
+      unconfirmed: `Enter was pressed, but no new bubble with this text was seen (${failed}). The message may have been posted; look at the chat before retrying.`,
+      unconfirmed_check: failed,
     }
   }
 
@@ -594,14 +596,14 @@ export class KakaoTalkDesktopClient {
 
     const result = { chat: target.name, file, kind }
     let after: z.infer<typeof composerParser>
-    let sent: boolean
+    let failed: KakaoDesktopUnconfirmedCheck | null
     try {
       await this.desktop.click(button[0], button[1], 'left', 1)
       // An upload takes longer than a text message to show its bubble.
       await this.sleep(3000)
       after = await this.readAfterSend(target)
-      sent = after.input_empty && confirmsNewAttachment(kind, seen.recent, after.recent)
-      if (!(keepOpen && sent) && !isMainWindow(target)) await this.desktop.key('Escape')
+      failed = after.input_empty ? missingNewAttachment(kind, seen.recent, after.recent) : 'input_not_empty'
+      if (!(keepOpen && failed === null) && !isMainWindow(target)) await this.desktop.key('Escape')
     } catch (err) {
       return {
         result: {
@@ -614,15 +616,16 @@ export class KakaoTalkDesktopClient {
       }
     }
     const last = after.recent.at(-1)
+    const sent = failed === null
     const observed = last !== undefined && (sent || last.sender === 'me') ? last.text : null
-    if (sent) return { result: { ...result, sent, observed }, view: { ...seen, ...after } }
+    if (failed === null) return { result: { ...result, sent, observed }, view: { ...seen, ...after } }
     return {
       result: {
         ...result,
         sent,
         observed,
-        unconfirmed:
-          'The send button was clicked, but no new photo or file bubble was seen after the ones read before sending. The file may have been posted; look at the chat before retrying.',
+        unconfirmed: `The send button was clicked, but no new photo or file bubble was seen (${failed}). The file may have been posted; look at the chat before retrying.`,
+        unconfirmed_check: failed,
       },
       view: null,
     }
@@ -857,73 +860,50 @@ export class KakaoTalkDesktopClient {
 }
 
 /**
- * True when the chat gained one bubble with this text: the bubbles before it are the last ones
- * seen before sending, so an old identical bubble never counts as the new one. The two lists are
- * separate readings of the screen, so bubbles are compared the way the ledger compares previews
- * (samePreview: a letter misread, emoji as boxes, a cut-off long bubble), and the model may
- * report fewer bubbles the second time. At least one earlier bubble must line up unless the chat
- * was empty. The new bubble's sender is not checked: the model has read the account's own bubble
- * as sent by the chat's name, and a new bubble with exactly this text, right after Enter, is ours.
+ * Why the chat does not show a new bubble with this text, or null when it does: the last bubble read
+ * after Enter is the text, and more of the last RECENT_BUBBLES are the text than before sending, so
+ * an old identical bubble never counts as the new one. Matches are counted the way the ledger
+ * compares previews (sameText: a letter misread, emoji as boxes, a cut-off long bubble). No other
+ * bubble is compared: two readings of one screen differ in punctuation, wrapping, a photo's
+ * description and bubbles that arrived in between. When a copy of the text scrolled out of the
+ * window as the new one came in, the counts are equal and the send stays unconfirmed. The new
+ * bubble's sender is not checked: the model has read the account's own bubble as sent by the chat's
+ * name, and a new bubble with exactly this text, right after Enter, is ours.
  */
-export function confirmsNewBubble(text: string, before: KakaoDesktopMessage[], after: KakaoDesktopMessage[]): boolean {
-  return confirmsNew((read) => sameText(text, read), before, after)
+export function missingNewBubble(
+  text: string,
+  before: KakaoDesktopMessage[],
+  after: KakaoDesktopMessage[],
+): KakaoDesktopUnconfirmedCheck | null {
+  return missingNew((read) => sameText(text, read), before, after)
 }
 
 /**
- * True when the chat gained one photo or file bubble, compared like confirmsNewBubble. KakaoTalk may
+ * Why the chat does not show a new photo or file bubble, checked like missingNewBubble. KakaoTalk may
  * send an image as a file, so a file bubble confirms an image too; a document needs a file bubble.
  */
-export function confirmsNewAttachment(
+export function missingNewAttachment(
   kind: KakaoDesktopAttachmentKind,
   before: KakaoDesktopMessage[],
   after: KakaoDesktopMessage[],
-): boolean {
+): KakaoDesktopUnconfirmedCheck | null {
   const accepted = kind === 'photo' ? ['photo', 'file'] : ['file']
-  return confirmsNew((read) => accepted.includes(NON_TEXT_BUBBLE.exec(read)?.[1]?.toLowerCase() ?? ''), before, after)
+  return missingNew((read) => accepted.includes(NON_TEXT_BUBBLE.exec(read)?.[1]?.toLowerCase() ?? ''), before, after)
 }
 
-function confirmsNew(
+function missingNew(
   isSent: (read: string) => boolean,
   before: KakaoDesktopMessage[],
   after: KakaoDesktopMessage[],
-): boolean {
-  const prior = before.slice(-RECENT_BUBBLES)
-  const now = after.slice(-RECENT_BUBBLES)
-  const last = now.at(-1)
-  if (last === undefined || !isSent(last.text)) return false
-  const earlier = now.slice(0, -1)
-  if (earlier.length === 0 && prior.length > 0) return false
-  // A reading that is itself the end of the earlier one is what an unchanged chat looks like, as
-  // when every bubble read is an identical copy of this text.
-  return endsWith(prior, earlier) && !endsWith(prior, now)
+): KakaoDesktopUnconfirmedCheck | null {
+  const copies = (read: KakaoDesktopMessage[]) => read.slice(-RECENT_BUBBLES).filter((m) => isSent(m.text)).length
+  const last = after.at(-1)
+  if (last === undefined || !isSent(last.text)) return 'last_bubble_not_sent_text'
+  return copies(after) > copies(before) ? null : 'no_new_copy'
 }
 
-function endsWith(list: KakaoDesktopMessage[], tail: KakaoDesktopMessage[]): boolean {
-  const start = list.length - tail.length
-  return start >= 0 && tail.every((m, i) => sameBubble(m, list[start + i]!))
-}
-
-/**
- * Two readings of one bubble. The account's own bubble is read as "me" one time and under the
- * chat's name another, so "me" against a name compares by text alone; two names must match.
- */
-function sameBubble(a: KakaoDesktopMessage, b: KakaoDesktopMessage): boolean {
-  const sender = a.sender === 'me' || b.sender === 'me' || samePreview(a.sender, b.sender)
-  return sender && sameBubbleText(a.text, b.text)
-}
-
-/**
- * A photo, file or card bubble is read as a tag plus the model's own short description
- * (schemas.ts), which it words differently each time: "[photo] long text screenshot" and
- * "[photo] screenshot of a long message" are one bubble. Such bubbles compare by their tag.
- */
+/** A photo, file or card bubble is read as a tag plus the model's own short description (schemas.ts). */
 const NON_TEXT_BUBBLE = /^\s*\[(photo|file|card)\b/i
-
-function sameBubbleText(a: string, b: string): boolean {
-  const [x, y] = [NON_TEXT_BUBBLE.exec(a), NON_TEXT_BUBBLE.exec(b)]
-  if (x !== null || y !== null) return x !== null && y !== null && x[1]!.toLowerCase() === y[1]!.toLowerCase()
-  return samePreview(a, b)
-}
 
 /**
  * The bubble or draft read shows the text sent: misread a little, or cut off but not short. Text of
