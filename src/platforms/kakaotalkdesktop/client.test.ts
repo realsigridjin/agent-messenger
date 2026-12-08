@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { MAX_ATTACHMENT_BYTES } from './attachment'
-import { confirmsNewAttachment, confirmsNewBubble, KakaoTalkDesktopClient, SELF_CHAT } from './client'
+import { KakaoTalkDesktopClient, missingNewAttachment, missingNewBubble, SELF_CHAT } from './client'
 import { ComputerAgent } from './computer-agent'
 import type { DesktopWindow } from './controller'
 import { FileLock } from './lock'
@@ -464,17 +464,51 @@ describe('KakaoTalkDesktopClient', () => {
   it('reports sent=false when the bubble does not match', async () => {
     const { client } = setup([opened, drafted('테스트'), after(A, mine('다른 메시지'))])
     const res = await client.sendMessage(CHAT, '테스트')
-    expect(res.sent).toBe(false)
+    expect(res).toMatchObject({ sent: false, unconfirmed_check: 'last_bubble_not_sent_text' })
     expect(res.unconfirmed).toContain('may have been posted')
+    expect(res.unconfirmed).toContain('last_bubble_not_sent_text')
+  })
+
+  it('reports sent=false when the message box still holds text after Enter', async () => {
+    const { client } = setup([opened, drafted('테스트'), finish({ recent: [A, mine('테스트')], input_empty: false })])
+    expect(await client.sendMessage(CHAT, '테스트')).toMatchObject({
+      sent: false,
+      unconfirmed_check: 'input_not_empty',
+    })
   })
 
   it('does not take an old identical bubble for the new one', async () => {
     const { client } = setup([openedAs(CHAT, false, [A, mine('네')]), drafted('네'), after(A, mine('네'))])
-    expect((await client.sendMessage(CHAT, '네')).sent).toBe(false)
+    expect(await client.sendMessage(CHAT, '네')).toMatchObject({ sent: false, unconfirmed_check: 'no_new_copy' })
     // A full window: nothing shifted, so the last bubble is still the old one.
     const full = [A, mine('응'), mine('네')]
     const unchanged = setup([openedAs(CHAT, false, full), drafted('네'), after(...full)])
-    expect((await unchanged.client.sendMessage(CHAT, '네')).sent).toBe(false)
+    expect(await unchanged.client.sendMessage(CHAT, '네')).toMatchObject({
+      sent: false,
+      unconfirmed_check: 'no_new_copy',
+    })
+  })
+
+  it('confirms the new last bubble however the earlier ones are read the second time', async () => {
+    const before = [theirs('내일 회의 자료 공유드립니다. 3장부터 보시면 됩니다'), mine('네 확인할게요')]
+    // The wrapped bubble is read as two, and our earlier bubble under the chat's name with other punctuation.
+    const reread = setup([
+      openedAs(CHAT, false, before),
+      drafted('저녁에 정리해서 보내드릴게요'),
+      after(
+        theirs('내일 회의 자료 공유드립니다.'),
+        { sender: CHAT, text: '네, 확인할게요!!', time: null },
+        mine('저녁에 정리해서 보내드릴게요'),
+      ),
+    ])
+    expect((await reread.client.sendMessage(CHAT, '저녁에 정리해서 보내드릴게요')).sent).toBe(true)
+    // The other side's bubble arrived between the two readings, before ours.
+    const between = setup([
+      openedAs(CHAT, false, [A, theirs('내일 뵐게요'), mine('네 확인할게요')]),
+      drafted('저녁에 정리해서 보내드릴게요'),
+      after(mine('네 확인할게요'), theirs('혹시 주차 되나요?'), mine('저녁에 정리해서 보내드릴게요')),
+    ])
+    expect((await between.client.sendMessage(CHAT, '저녁에 정리해서 보내드릴게요')).sent).toBe(true)
   })
 
   it('does not confirm when every bubble read is an identical copy and the reading did not change', async () => {
@@ -490,6 +524,7 @@ describe('KakaoTalkDesktopClient', () => {
       [3, 2],
     ] as const) {
       const res = await same(before, now).client.sendMessage(CHAT, '네')
+      expect(res).toMatchObject({ sent: false, unconfirmed_check: 'no_new_copy' })
       expect(res.unconfirmed).toContain('may have been posted')
     }
     // One bubble more than before is still a new one.
@@ -515,9 +550,9 @@ describe('KakaoTalkDesktopClient', () => {
       after(mine('네 확인할게요'), mine('좋아요')),
     ])
     expect((await fewer.client.sendMessage(CHAT, '좋아요')).sent).toBe(true)
-    // Only our bubble, though the chat had others: nothing lines it up with what was there.
+    // Only our bubble, though the chat had others: it was not among them, so it is new.
     const alone = setup([openedAs(CHAT, false, before), drafted('좋아요'), after(mine('좋아요'))])
-    expect((await alone.client.sendMessage(CHAT, '좋아요')).sent).toBe(false)
+    expect((await alone.client.sendMessage(CHAT, '좋아요')).sent).toBe(true)
   })
 
   it('confirms a new bubble with the text even when the model read it as sent by the chat', async () => {
@@ -820,18 +855,18 @@ describe('sendFile', () => {
       const { client, desktop } = setup([opened, dialogRead(), read])
       withDialog(desktop)
       const res = await client.sendFile(CHAT, image)
-      expect(res).toMatchObject({ sent: false })
+      expect(res).toMatchObject({ sent: false, unconfirmed_check: 'last_bubble_not_sent_text' })
       expect(res.unconfirmed).toContain('may have been posted')
     }
   })
 
   it('confirms a document only by a file bubble', () => {
     const file = { sender: 'me', text: '[file] plan.pdf', time: null }
-    expect(confirmsNewAttachment('file', [A], [A, file])).toBe(true)
-    expect(confirmsNewAttachment('file', [A], [A, photo])).toBe(false)
-    expect(confirmsNewAttachment('photo', [A], [A, file])).toBe(true)
+    expect(missingNewAttachment('file', [A], [A, file])).toBeNull()
+    expect(missingNewAttachment('file', [A], [A, photo])).toBe('last_bubble_not_sent_text')
+    expect(missingNewAttachment('photo', [A], [A, file])).toBeNull()
     // An unchanged chat whose last bubble is already a photo is not a new one.
-    expect(confirmsNewAttachment('photo', [A, photo], [A, photo])).toBe(false)
+    expect(missingNewAttachment('photo', [A, photo], [A, photo])).toBe('no_new_copy')
   })
 
   it('refuses before pasting when the focused window is not the chat', async () => {
@@ -965,23 +1000,24 @@ describe('sendFile', () => {
   })
 })
 
-describe('confirmsNewBubble', () => {
+describe('missingNewBubble', () => {
   const photo = (text: string) => ({ sender: '사진관', text, time: '오후 1:58' })
   const sent = { sender: 'me', text: '잘 받았어요', time: '오후 2:04' }
 
-  it('confirms the send when the model words an earlier photo bubble differently the second time', () => {
-    expect(
-      confirmsNewBubble(
-        '잘 받았어요',
-        [photo('[photo] long text screenshot')],
-        [photo('[photo] screenshot of a long message'), sent],
-      ),
-    ).toBe(true)
+  it('confirms the send whatever the model reads an earlier photo bubble as the second time', () => {
+    const before = [photo('[photo] long text screenshot')]
+    expect(missingNewBubble('잘 받았어요', before, [photo('[photo] screenshot of a long message'), sent])).toBeNull()
+    expect(missingNewBubble('잘 받았어요', before, [photo('[file] notes.pdf'), sent])).toBeNull()
   })
 
-  it('does not take a photo bubble for a file bubble', () => {
+  it('does not confirm when the window holds as many copies of the text as before', () => {
+    // A copy scrolled out of the window as the new one came in: equal counts stay unconfirmed.
     expect(
-      confirmsNewBubble('잘 받았어요', [photo('[photo] long text screenshot')], [photo('[file] notes.pdf'), sent]),
-    ).toBe(false)
+      missingNewBubble(
+        '잘 받았어요',
+        [sent, photo('[photo] x'), photo('[photo] y')],
+        [photo('[photo] x'), photo('[photo] y'), sent],
+      ),
+    ).toBe('no_new_copy')
   })
 })
