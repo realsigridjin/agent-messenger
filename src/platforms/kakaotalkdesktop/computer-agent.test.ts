@@ -525,7 +525,7 @@ describe('ComputerAgent', () => {
       const original = Buffer.from('original group photo bytes')
       const desktop = viewerDesktop(original)
       // Group chat titled '꽃집' while the photo was sent by '엄마', and Wine placed the viewer partly off-screen
-      // so its raw midpoint (-68) is negative while its visible part [0, 215] is on-screen.
+      // so its raw midpoint (-67) is negative while its visible part [0, 215) is on-screen.
       desktop.viewerTitle = '엄마 2026-12-09'
       desktop.viewerX = -350
       const client = new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()])
@@ -538,6 +538,47 @@ describe('ComputerAgent', () => {
       expect(focusClick.args[0] as number).toBeGreaterThanOrEqual(0)
       expect(focusClick.args[0] as number).toBeLessThan(215)
       expect(desktop.windows).toEqual([CHAT_WINDOW, MAIN_WINDOW])
+
+      // 1 px visible at the right screen edge (x = 1919 on 1920x1080): focus click must land at 1919 (< 1920).
+      const edge = viewerDesktop(original)
+      edge.viewerTitle = '엄마 2026-12-09'
+      edge.viewerX = 1919
+      const edgeRun = await new ComputerAgent(
+        new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()]),
+        edge,
+        { pacer: pacer(), sleep: noSleep },
+      ).run({ ...task(), savePhotos: 1 })
+      expect(edgeRun.photos).toEqual([{ data: original, ext: 'png' }])
+      expect(edge.calls.filter((c) => c.op === 'click')[1]!.args[0]).toBe(1919)
+
+      // Same 1 px right-edge viewer covered by a screen-wide [0, 1920) window: must refuse with no focus click or keys.
+      const coveredEdge = viewerDesktop(original)
+      coveredEdge.viewerTitle = '엄마 2026-12-09'
+      coveredEdge.viewerX = 1919
+      coveredEdge.coveredBy = { id: '9', name: '알림', x: 0, y: 0, width: 1920, height: 1080 }
+      const coveredClient = new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()])
+      const coveredRun = await new ComputerAgent(coveredClient, coveredEdge, { pacer: pacer(), sleep: noSleep }).run({
+        ...task(),
+        savePhotos: 1,
+      })
+      expect(coveredRun.photos).toEqual([])
+      expect(lastToolResults(coveredClient.requests[1]!)[0]!.is_error).toBe(true)
+      expect(coveredEdge.calls.filter((c) => c.op === 'click').map((c) => c.args[3])).toEqual([2])
+      expect(keys(coveredEdge)).toEqual([])
+
+      // Completely off-screen viewer (x1 <= x0): refuses with no focus click or keys.
+      const offscreen = viewerDesktop(original)
+      offscreen.viewerTitle = '엄마 2026-12-09'
+      offscreen.viewerX = 1920
+      const offClient = new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()])
+      const offRun = await new ComputerAgent(offClient, offscreen, { pacer: pacer(), sleep: noSleep }).run({
+        ...task(),
+        savePhotos: 1,
+      })
+      expect(offRun.photos).toEqual([])
+      expect(lastToolResults(offClient.requests[1]!)[0]!.is_error).toBe(true)
+      expect(offscreen.calls.filter((c) => c.op === 'click').map((c) => c.args[3])).toEqual([2])
+      expect(keys(offscreen)).toEqual([])
 
       // Titles without "<sender> YYYY-MM-DD" are still rejected with no keys pressed.
       for (const badTitle of ['엄마', ' 2026-12-09', '2026-12-09', '엄마 2026-12-09 extra']) {

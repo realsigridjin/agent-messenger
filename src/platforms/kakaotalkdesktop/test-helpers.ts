@@ -135,7 +135,19 @@ export class ViewerDesktop extends FakeDesktop {
   }
   override async windowAt(x: number, y: number) {
     const under = await super.windowAt(x, y)
-    return this.coveredBy !== null && under !== null && Number(under.id) >= 100 ? this.coveredBy : under
+    const c = this.coveredBy
+    if (
+      c !== null &&
+      under !== null &&
+      Number(under.id) >= 100 &&
+      x >= c.x &&
+      x < c.x + c.width &&
+      y >= c.y &&
+      y < c.y + c.height
+    ) {
+      return c
+    }
+    return under
   }
   override async click(
     x: number | undefined,

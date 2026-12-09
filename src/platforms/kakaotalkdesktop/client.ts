@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 import { z } from 'zod'
 
 import { checkAttachment, type KakaoDesktopAttachment } from './attachment'
-import { DEFAULT_MAX_STEPS, isMainWindow, type AgentTask, type ComputerAgent } from './computer-agent'
+import { isMainWindow, type AgentTask, type ComputerAgent } from './computer-agent'
 import type { DesktopController, DesktopWindow } from './controller'
 import { closeWindow, openGroup, parseMembers, type GroupDriver } from './group'
 import { framePoint } from './image'
@@ -335,7 +335,7 @@ export class KakaoTalkDesktopClient {
         // Room to save a photo again when the first cut missed part of it.
         savePhotos: limit * 2,
         // Saving up to `limit` photos one by one (plus opening, scrolling and closing) can exceed DEFAULT_MAX_STEPS.
-        maxSteps: Math.max(DEFAULT_MAX_STEPS, limit * 2 + 10),
+        maxSteps: limit * 2 + 10,
       })),
     )
     if (!isRequestedChat(target, result, result.chat_title)) {

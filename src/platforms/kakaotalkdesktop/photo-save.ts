@@ -29,7 +29,7 @@ export interface PhotoSaveContext {
  * Title of KakaoTalk's photo viewer: `<sender name> YYYY-MM-DD`. In a group chat (or for a photo the account owner
  * sent in a 1:1 chat), the prefix is the sender's name, not the chat window's title.
  */
-const VIEWER_TITLE = /\S\s\d{4}-\d{2}-\d{2}$/
+const VIEWER_TITLE = /\S\s+\d{4}-\d{2}-\d{2}$/
 /** Title of the Save As dialog in Korean and English builds. */
 const SAVE_DIALOG_TITLES = new Set(['다른 이름으로 저장', 'Save As'])
 /** Each wait (viewer, dialog, focus, file, closing) looks this many times, this far apart: 15 s. */
@@ -114,8 +114,8 @@ async function focus(ctx: PhotoSaveContext, win: DesktopWindow): Promise<Desktop
   const x1 = Math.min(ctx.screen.width, now.x + now.width)
   const y1 = Math.min(ctx.screen.height, now.y + now.height)
   if (x1 <= x0 || y1 <= y0) return null
-  const x = Math.round((x0 + x1) / 2)
-  const y = Math.round((y0 + y1) / 2)
+  const x = Math.floor((x0 + x1) / 2)
+  const y = Math.floor((y0 + y1) / 2)
   if ((await ctx.desktop.windowAt(x, y))?.id !== win.id) return null
   await ctx.beforeAction()
   await ctx.desktop.click(x, y, 'left', 1)
