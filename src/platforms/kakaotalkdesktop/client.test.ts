@@ -7,6 +7,7 @@ import { MAX_ATTACHMENT_BYTES } from './attachment'
 import { confirmsNewAttachment, confirmsNewBubble, KakaoTalkDesktopClient, SELF_CHAT } from './client'
 import { ComputerAgent } from './computer-agent'
 import type { DesktopWindow } from './controller'
+import { decodePng } from './image'
 import { FileLock } from './lock'
 import { sameChat } from './names'
 import { ActionPacer, SendLimiter, type Sleep } from './pacing'
@@ -151,6 +152,27 @@ describe('KakaoTalkDesktopClient', () => {
     })
     const wrong = setup([finish({ found: true, chat_title: '꽃집', is_self_chat: false, messages: [] })])
     await expect(wrong.client.readChat(CHAT)).rejects.toMatchObject({ code: 'task_failed' })
+  })
+
+  it('returns the photos the model saved, by the numbers it reports, the last `limit` of them', async () => {
+    const saving = reply([
+      toolUse('save_photo', { region: [0, 0, 64, 36] }, null),
+      toolUse('save_photo', { region: [0, 0, 128, 72] }, null),
+    ])
+    const photos = (...list: { photo: number; sender: string }[]) =>
+      finish({
+        found: true,
+        chat_title: CHAT,
+        is_self_chat: false,
+        photos: list.map((p) => ({ ...p, time: '오후 3:10' })),
+      })
+    const { client } = setup([saving, photos({ photo: 2, sender: '꽃집' }, { photo: 1, sender: 'me' })])
+    const read = await client.chatPhotos(CHAT, 1)
+    expect(read).toMatchObject({ chat: CHAT, requested: CHAT, photos: [{ sender: 'me', time: '오후 3:10' }] })
+    expect(decodePng(read.photos[0]!.png).width).toBe(96)
+
+    const invented = setup([saving, photos({ photo: 3, sender: '꽃집' })])
+    await expect(invented.client.chatPhotos(CHAT)).rejects.toMatchObject({ code: 'model_error' })
   })
 
   describe('a name not found as written', () => {

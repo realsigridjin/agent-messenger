@@ -28,6 +28,7 @@ import {
   type KakaoDesktopAttachmentKind,
   type KakaoDesktopCaptionResult,
   type KakaoDesktopChat,
+  type KakaoDesktopChatPhotos,
   type KakaoDesktopChatRead,
   type KakaoDesktopFileSendResult,
   type KakaoDesktopGroupResult,
@@ -283,6 +284,71 @@ export class KakaoTalkDesktopClient {
       chat: typeof target === 'string' ? target : result.chat_title,
       ...requestedOf(chat),
       messages: result.messages.slice(-limit),
+    }
+  }
+
+  /**
+   * The last `limit` photos of one chat, oldest first, as the chat window shows them: the model finds
+   * them, scrolling up as needed, and saves each picture with save_photo, which cuts it from the screen
+   * at full resolution and shows the model what it saved; it then reports who sent each saved photo
+   * when. Only reads, like readChat; opening the chat marks it read.
+   */
+  async chatPhotos(chat: ChatTarget, limit = 10): Promise<KakaoDesktopChatPhotos> {
+    const { result, photos, target } = await this.lock.withLock(() =>
+      this.openChat(chat, (want) => ({
+        instruction: `${openStep(want)} Find the last photos in the chat, up to ${limit}, scrolling up in the chat window if needed; a chat with fewer photos, or none, is a success with the ones it has. Save each with save_photo, its region being the picture itself, without the bubble's name or time around it; when several photos are shown together as a grid, save each picture of the grid on its own. Look at each image save_photo shows you and save that photo again if it is not the whole picture. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count, and for each photo, oldest first, the number save_photo gave it, its sender and its time.`,
+        resultSchema: {
+          type: 'object',
+          properties: {
+            found: foundSchema,
+            chat_title: { type: 'string' },
+            is_self_chat: { type: 'boolean' },
+            photos: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  photo: { type: 'integer', description: 'The number save_photo gave the saved picture.' },
+                  sender: messageSchema.properties.sender,
+                  time: {
+                    type: ['string', 'null'],
+                    description:
+                      'The time shown for the photo, with the date of the nearest date line above it when you saw one; null when none is shown.',
+                  },
+                },
+                required: ['photo', 'sender', 'time'],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ['found', 'chat_title', 'is_self_chat', 'photos'],
+          additionalProperties: false,
+        },
+        resultParser: z.object({
+          found: z.boolean(),
+          chat_title: z.string(),
+          is_self_chat: z.boolean(),
+          photos: z.array(z.object({ photo: z.number().int(), sender: z.string(), time: z.string().nullable() })),
+        }),
+        readOnly: true,
+        clickNewWindows: typeof want !== 'string',
+        // Room to save a photo again when the first cut missed part of it.
+        savePhotos: limit * 2,
+      })),
+    )
+    if (!isRequestedChat(target, result, result.chat_title)) {
+      throw new KakaoDesktopError(`Opened "${result.chat_title}" instead of "${label(target)}".`, 'task_failed')
+    }
+    return {
+      chat: typeof target === 'string' ? target : result.chat_title,
+      ...requestedOf(chat),
+      photos: result.photos.slice(-limit).map(({ photo, sender, time }) => {
+        const png = photos[photo - 1]
+        if (png === undefined) {
+          throw new KakaoDesktopError(`The model reported photo ${photo}, which save_photo never saved.`, 'model_error')
+        }
+        return { sender, time, png }
+      }),
     }
   }
 

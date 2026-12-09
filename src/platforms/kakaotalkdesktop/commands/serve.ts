@@ -23,7 +23,7 @@ type ClientFactory = (
   purpose?: TaskPurpose,
 ) => Pick<
   KakaoTalkDesktopClient,
-  'listChats' | 'unreadChats' | 'readChat' | 'sendMessage' | 'sendFile' | 'createGroupChat' | 'usage'
+  'listChats' | 'unreadChats' | 'readChat' | 'chatPhotos' | 'sendMessage' | 'sendFile' | 'createGroupChat' | 'usage'
 >
 
 export interface ReadApiOptions {
@@ -45,13 +45,16 @@ const ENDPOINTS = [
   'GET /health',
   'POST /chats',
   'POST /messages',
+  'POST /photos',
   'POST /ledger',
   'POST /ack',
   'POST /send (when enabled)',
   'POST /send-file (when enabled)',
   'POST /group (a dry run always; creating when sending is enabled)',
 ]
-const PATHS = ['/chats', '/messages', '/ledger', '/ack', '/send', '/send-file', '/group']
+const PATHS = ['/chats', '/messages', '/photos', '/ledger', '/ack', '/send', '/send-file', '/group']
+/** Most photos one POST /photos returns. */
+const MAX_PHOTOS = 20
 /** Longest base64 text that can decode to MAX_ATTACHMENT_BYTES. */
 const MAX_BASE64_LENGTH = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4
 const SEND_DISABLED = { error: 'sending is disabled on this server', code: 'send_disabled' }
@@ -99,6 +102,7 @@ function authorized(header: string | null, token: string): boolean {
  *   GET  /health                            no auth
  *   POST /chats    {limit?, unread? | query?, purpose?: "watch"} chat rows with kind and changed (nothing is marked read)
  *   POST /messages {chat|self, limit?}       last messages, the chat they came from, new/unreported/gap (marks it read)
+ *   POST /photos   {chat|self, limit?}       last photos as base64 PNGs with sender and time (marks it read)
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
  *   POST /send     {chat|self, text}         one message (only with allowSend); self: true = 나와의 채팅
@@ -224,11 +228,28 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         return json(result.data.sent || result.data.dry_run ? 200 : 409, result)
       }
       const chat = typeof body.chat === 'string' ? body.chat.trim() : ''
-      // `self: true` (POST /messages, /send and /send-file) is your own chat; `chat` is always a chat name.
-      const self = body.self === true && (path === '/messages' || path === '/send' || path === '/send-file')
+      // `self: true` (POST /messages, /photos, /send and /send-file) is your own chat; `chat` is always a chat name.
+      const self =
+        body.self === true && (path === '/messages' || path === '/photos' || path === '/send' || path === '/send-file')
       if (!chat === !self) throw new KakaoDesktopError('Give either chat (string) or self: true.', 'invalid_option')
       if (path === '/ledger') return json(200, { data: inbox.ledger(chat, limitOf(body.limit, 100)) })
       if (path === '/ack') return json(200, { data: inbox.ack(chat) })
+      if (path === '/photos') {
+        const limit = Math.min(limitOf(body.limit, 10), MAX_PHOTOS)
+        return json(
+          200,
+          await serial(async () => {
+            const client = opts.createClient()
+            const { photos, ...read } = await client.chatPhotos(self ? SELF_CHAT : chat, limit)
+            const data = photos.map(({ png, ...photo }) => ({
+              ...photo,
+              mime_type: 'image/png',
+              data_base64: png.toString('base64'),
+            }))
+            return { data, ...read, usage: client.usage }
+          }),
+        )
+      }
       if (path === '/send') {
         const text = messageText(body.text)
         const result = await serial(async () => {
@@ -335,7 +356,7 @@ async function serveAction(
 
 export const serveCommand = new Command('serve')
   .description(
-    'Serve an HTTP API (chat list, read chat; send messages and files with --allow-send) for another agent; needs KAKAOTALK_DESKTOP_SERVE_TOKEN',
+    'Serve an HTTP API (chat list, read chat, chat photos; send messages and files with --allow-send) for another agent; needs KAKAOTALK_DESKTOP_SERVE_TOKEN',
   )
   .option('--port <port>', 'port', '8787')
   .option('--host <host>', 'bind address', '0.0.0.0')
