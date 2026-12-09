@@ -16,6 +16,7 @@ import {
   scaleScreenshot,
   computeScale,
   toScreen,
+  type RgbaImage,
   type ScaledScreenshot,
 } from './image'
 import { ActionPacer, realSleep, type Sleep } from './pacing'
@@ -71,6 +72,11 @@ export interface AgentTask<T> {
    * it has focus. Enter stays refused.
    */
   editWindow?: string
+  /**
+   * Gives the task the save_photo tool, which keeps at most this many pictures cut from the screen at
+   * full resolution (`KakaoDesktopRunResult.photos`). It only reads the screen, so read-only tasks may use it.
+   */
+  savePhotos?: number
 }
 
 interface InputPolicy {
@@ -114,6 +120,7 @@ const SYSTEM_PROMPT = `You operate the official KakaoTalk desktop app (Windows b
 - When you have the answer, call the finish tool once. If the task cannot be done (not logged in, chat not found, a dialog you do not understand), call finish with success=false and say why in note.`
 
 const FINISH_TOOL_NAME = 'finish'
+const PHOTO_TOOL_NAME = 'save_photo'
 
 /** Title of the main KakaoTalk window (tabs, chat list, search) in Korean and English builds. */
 const MAIN_WINDOW_TITLES = new Set(['카카오톡', 'KakaoTalk'])
@@ -208,6 +215,47 @@ export class ComputerAgent {
     return scaleScreenshot(await this.desktop.screenshot(), this.maxLongEdge)
   }
 
+  /** `region` [x0, y0, x1, y1] in pixels of the model's screenshot, cut from a fresh full-resolution capture. */
+  private async cropRegion(action: string, region: unknown, scale: number): Promise<RgbaImage> {
+    const r = Array.isArray(region) ? region.map(Number) : []
+    if (r.length !== 4 || !r.every(Number.isFinite)) {
+      throw new KakaoDesktopError(`${action} needs region [x0, y0, x1, y1].`, 'action_failed')
+    }
+    const full = decodePng(await this.desktop.screenshot())
+    return crop(full, r[0]! / scale, r[1]! / scale, r[2]! / scale, r[3]! / scale)
+  }
+
+  /** A PNG of `part` small enough to show the model. */
+  private forModel(part: RgbaImage): Buffer {
+    const zs = computeScale(part.width, part.height, this.maxLongEdge)
+    return encodePng(
+      zs === 1
+        ? part
+        : resize(part, Math.max(1, Math.round(part.width * zs)), Math.max(1, Math.round(part.height * zs))),
+    )
+  }
+
+  /** save_photo: keeps the region at full resolution and shows the model what it kept, so it can save it again. */
+  private async savePhoto(
+    call: Anthropic.ToolUseBlock,
+    shot: ScaledScreenshot,
+    saved: Buffer[],
+    max: number,
+  ): Promise<{ kind: 'photo'; text: string; png: Buffer }> {
+    const input = (call.input ?? {}) as Record<string, unknown>
+    this.opts.onAction?.(call.name, input)
+    if (saved.length >= max) {
+      throw new KakaoDesktopError(`save_photo keeps at most ${max} photos in this task.`, 'action_failed')
+    }
+    const part = await this.cropRegion(call.name, input.region, shot.scale)
+    saved.push(encodePng(part))
+    return {
+      kind: 'photo',
+      text: `Saved as photo ${saved.length} (${part.width}x${part.height} px). This is what was saved:`,
+      png: this.forModel(part),
+    }
+  }
+
   async run<T>(task: AgentTask<T>): Promise<KakaoDesktopRunResult<T>> {
     const usage: KakaoDesktopUsage = {
       input_tokens: 0,
@@ -249,9 +297,24 @@ export class ComputerAgent {
       },
     }
 
+    const photoTool: Anthropic.Tool = {
+      name: PHOTO_TOOL_NAME,
+      description:
+        'Saves the picture inside region [x0, y0, x1, y1] (pixels of the latest full screenshot) as one photo, cut from the screen at full resolution, and shows you the saved image. Returns the photo number to give in finish. It does not click or change anything.',
+      strict: true,
+      input_schema: {
+        type: 'object',
+        properties: { region: { type: 'array', items: { type: 'integer' } } },
+        required: ['region'],
+        additionalProperties: false,
+      },
+    }
+    const photos: Buffer[] = []
+
     const tools: Anthropic.ToolUnion[] = [
       { type: 'computer_toolset_20260801', cache_control: { type: 'ephemeral' } },
       finishTool,
+      ...(task.savePhotos === undefined ? [] : [photoTool]),
     ]
 
     const messages: Anthropic.MessageParam[] = [
@@ -322,6 +385,7 @@ export class ComputerAgent {
             result: parseFinish(call.input, task.resultParser),
             usage,
             frame: { scale: shot.scale, screenWidth: shot.screenWidth, screenHeight: shot.screenHeight },
+            photos,
           }
         }
         if (failed) {
@@ -329,9 +393,18 @@ export class ComputerAgent {
           continue
         }
         try {
-          const out = await this.execute(call, shot, policy)
+          const out =
+            call.name === PHOTO_TOOL_NAME && !call.toolset_name && task.savePhotos !== undefined
+              ? await this.savePhoto(call, shot, photos, task.savePhotos)
+              : await this.execute(call, shot, policy)
           usage.actions++
-          if (out.kind === 'screenshot') {
+          if (out.kind === 'photo') {
+            results.push({
+              type: 'tool_result',
+              tool_use_id: call.id,
+              content: [{ type: 'text', text: out.text }, imageBlock(out.png)],
+            })
+          } else if (out.kind === 'screenshot') {
             shot = out.shot
             results.push({
               type: 'tool_result',
@@ -388,19 +461,8 @@ export class ComputerAgent {
     switch (call.name) {
       case 'screenshot':
         return { kind: 'screenshot', shot: await this.capture() }
-      case 'zoom': {
-        const r = Array.isArray(input.region) ? input.region.map(Number) : []
-        if (r.length !== 4) throw new KakaoDesktopError('zoom needs region [x0, y0, x1, y1].', 'action_failed')
-        const full = decodePng(await this.desktop.screenshot())
-        const s = shot.scale
-        const part = crop(full, r[0]! / s, r[1]! / s, r[2]! / s, r[3]! / s)
-        const zs = computeScale(part.width, part.height, this.maxLongEdge)
-        const out =
-          zs === 1
-            ? part
-            : resize(part, Math.max(1, Math.round(part.width * zs)), Math.max(1, Math.round(part.height * zs)))
-        return { kind: 'image', png: encodePng(out) }
-      }
+      case 'zoom':
+        return { kind: 'image', png: this.forModel(await this.cropRegion('zoom', input.region, shot.scale)) }
       case 'left_click':
       case 'right_click':
       case 'middle_click':

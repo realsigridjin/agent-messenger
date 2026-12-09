@@ -4,6 +4,7 @@ import type Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
 
 import { ComputerAgent, type AgentTask } from './computer-agent'
+import { decodePng } from './image'
 import { ActionPacer } from './pacing'
 import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse } from './test-helpers'
 
@@ -396,5 +397,27 @@ describe('ComputerAgent', () => {
     await new ComputerAgent(client, new FakeDesktop(), { pacer: pacer() }).run(task())
     const [zoom] = lastToolResults(client.requests[1]!)
     expect((zoom!.content as Anthropic.ContentBlockParam[])[0]!.type).toBe('image')
+  })
+
+  it('offers save_photo only to tasks that save photos, keeps full-resolution cuts and refuses past the limit', async () => {
+    const plain = new ScriptedClient([
+      reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)]),
+    ])
+    expect((await new ComputerAgent(plain, new FakeDesktop(), { pacer: pacer() }).run(task())).photos).toEqual([])
+    expect(plain.requests[0]!.tools!.map((t) => ('name' in t ? t.name : t.type))).not.toContain('save_photo')
+
+    const client = new ScriptedClient([
+      // The 1920x1080 screen is shown at 1280x720, so this region is 480x270 screen pixels.
+      reply([
+        toolUse('save_photo', { region: [0, 0, 320, 180] }, null),
+        toolUse('save_photo', { region: [320, 180, 640, 360] }, null),
+      ]),
+      reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)]),
+    ])
+    const run = await new ComputerAgent(client, new FakeDesktop(), { pacer: pacer() }).run({ ...task(), savePhotos: 1 })
+    expect(run.photos.map((png) => [decodePng(png).width, decodePng(png).height])).toEqual([[480, 270]])
+    const [saved, refusedPhoto] = lastToolResults(client.requests[1]!)
+    expect((saved!.content as Anthropic.ContentBlockParam[]).map((b) => b.type)).toEqual(['text', 'image'])
+    expect(refusedPhoto!.is_error).toBe(true)
   })
 })

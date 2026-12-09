@@ -87,6 +87,23 @@ export interface KakaoDesktopChatRead {
   messages: KakaoDesktopMessage[]
 }
 
+/** A photo of a chat: the picture cut from the screen as the chat window showed it, and who sent it when. */
+export interface KakaoDesktopPhoto {
+  /** `me` for this account's photos, otherwise the sender name shown. */
+  sender: string
+  time: string | null
+  /** PNG, at screen resolution. */
+  png: Buffer
+}
+
+/** The last photos of one chat, oldest first, and the chat they came from. */
+export interface KakaoDesktopChatPhotos {
+  chat: string
+  /** The chat name as given; absent for your own chat. */
+  requested?: string
+  photos: KakaoDesktopPhoto[]
+}
+
 export interface KakaoDesktopSendResult {
   /** The title of the chat window that got the message: the chat the name resolved to. */
   chat: string
@@ -183,4 +200,6 @@ export interface KakaoDesktopRunResult<T> {
   result: T
   usage: KakaoDesktopUsage
   frame: KakaoDesktopFrame
+  /** PNGs the task saved with save_photo, in order: photo n is `photos[n - 1]`. Empty unless the task saves photos. */
+  photos: Buffer[]
 }

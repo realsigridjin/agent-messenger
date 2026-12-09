@@ -135,13 +135,14 @@ Common options: `--display` (default `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, neve
 
 `serve` takes `--port` (default 8787), `--host` (default `0.0.0.0`), `--allow-send`, and the same `--display`, `--model`, `--max-steps` and `--verbose` as the other commands, so its display is `$KAKAOTALK_DESKTOP_DISPLAY` or `:99`, never `$DISPLAY`. It exits with `invalid_option` at startup when `KAKAOTALK_DESKTOP_SERVE_TOKEN` is shorter than 32 characters, `--port` or `--max-steps` isn't a positive integer, or `KAKAOTALK_DESKTOP_WATCH_MODEL` is set but isn't `openrouter:<model id>` or has no `OPENROUTER_API_KEY`. Sending is off unless the server runs with `--allow-send` or `KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND` is `1`, `true` or `yes`.
 
-Every route except `GET /health` is a `POST` that needs `Authorization: Bearer <token>` and takes a JSON object (an empty body counts as `{}`). `/chats`, `/messages`, `/send`, `/send-file` and `/group` drive the app: they run one at a time, in order, behind the same desktop lock file the CLI uses, and take 30 to 90 seconds. `/ledger`, `/ack` and `/health` don't touch the screen and don't wait in that queue.
+Every route except `GET /health` is a `POST` that needs `Authorization: Bearer <token>` and takes a JSON object (an empty body counts as `{}`). `/chats`, `/messages`, `/photos`, `/send`, `/send-file` and `/group` drive the app: they run one at a time, in order, behind the same desktop lock file the CLI uses, and take 30 to 90 seconds. `/ledger`, `/ack` and `/health` don't touch the screen and don't wait in that queue.
 
 ```bash
 curl -s localhost:8787/health
 curl -s -X POST localhost:8787/chats    -H "Authorization: Bearer $TOKEN" -d '{"limit":20,"unread":true}'
 curl -s -X POST localhost:8787/chats    -H "Authorization: Bearer $TOKEN" -d '{"query":"꽃집"}'
 curl -s -X POST localhost:8787/messages -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집","limit":20}'
+curl -s -X POST localhost:8787/photos   -H "Authorization: Bearer $TOKEN" -d '{"self":true,"limit":5}'
 curl -s -X POST localhost:8787/ledger   -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집"}'
 curl -s -X POST localhost:8787/ack      -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집"}'
 curl -s -X POST localhost:8787/send     -H "Authorization: Bearer $TOKEN" -d '{"chat":"꽃집","text":"안녕하세요"}'   # --allow-send only
@@ -181,6 +182,8 @@ A row is `{"name": "스터디 모임", "last_message": "내일 7시에 만나요
 
 `data` is what was read, oldest first, with `sender: "me"` for your own bubbles. `chat` is the chat that was read and `requested` the name you gave; they differ when the name was [resolved](#how-it-works), and the ledger is kept under `chat`. `new`, `unreported` and `gap` sit beside `data`, not inside it. `new` is what this read added to the ledger. `unreported` is every stored message after the last `/ack`, oldest first, so it can include earlier reads. `gap` is explained under [the inbox ledger](#the-inbox-ledger). With `self: true` the response is only `{"data": …, "chat": …, "usage": {…}}`, with your profile name as `chat`, because your own chat has no ledger.
 
+**`POST /photos`** with `chat` or `self: true` (exactly one) and `limit` (default 10, cut to 20) opens the chat like `/messages`, which marks it read, and returns its last photos, oldest first: `{"data": [{"sender", "time", "mime_type": "image/png", "data_base64"}, …], "chat", "requested", "usage": {…}}`. The model finds the photos, scrolling up as needed, and saves each with a `save_photo` tool that only reads the screen: it cuts the picture out of a fresh full-resolution capture and shows the model what it saved, so the model can cut it again when it missed part of it. A photo is therefore the picture as the chat window shows it (a bubble-sized preview, each tile of a grid on its own), not the original file. `sender` is `me` for your own photos, and `time` is the time shown, with a date when the model saw a date line above it. Nothing goes into the ledger, and the photos are not written to disk or logged on the server.
+
 **`POST /ledger`** with `chat` and `limit` (default 50, cut to 50) returns what is stored for one chat without reading the screen: `{"data": {"chat", "kind", "row", "messages", "reported", "reported_at"}}`. `row` is the chat's last list row (`last_message`, `time`, `unread`, `checked_at`). `messages` are the last `limit` stored messages, each with `seen_at`. `reported` is how many of those returned messages were already acknowledged, and `reported_at` is when. A chat the ledger has never seen gives `kind: null`, `row: null`, `messages: []`, `reported: 0`, `reported_at: null`. There's no `usage`.
 
 **`POST /ack`** with `chat` counts everything stored for the chat as reported and returns `{"data": {"reported": 12, "reported_at": "2026-12-05T06:52:00.000Z"}}`, where `reported` is the number of stored messages. There's no `usage`.
@@ -193,7 +196,7 @@ A row is `{"name": "스터디 모임", "last_message": "내일 7시에 만나요
 
 #### Errors and statuses
 
-A successful `/chats`, `/messages`, `/send`, `/send-file` or `/group` response carries `data` and `usage`. `/ledger` and `/ack` carry `data` only, and `/health` neither. Every error body has an `error` message. Task errors add a `code` and sometimes a `suggestion`; `ambiguous` adds `candidates`, every name it could mean, exactly as shown.
+A successful `/chats`, `/messages`, `/photos`, `/send`, `/send-file` or `/group` response carries `data` and `usage`. `/ledger` and `/ack` carry `data` only, and `/health` neither. Every error body has an `error` message. Task errors add a `code` and sometimes a `suggestion`; `ambiguous` adds `candidates`, every name it could mean, exactly as shown.
 
 | Status | When                                                                                                                                                                                                                          |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
