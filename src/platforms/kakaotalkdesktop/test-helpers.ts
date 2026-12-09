@@ -81,6 +81,9 @@ export class FakeDesktop implements DesktopController {
   async visibleWindowIds() {
     return this.visible ?? this.windows.map((w) => w.id)
   }
+  async window(id: string) {
+    return this.windows.find((w) => w.id === id) ?? null
+  }
   async activeWindow() {
     return (this.active.length > 1 ? this.active.shift() : this.active[0]) ?? null
   }
@@ -94,8 +97,9 @@ export const SAVE_DIALOG = '다른 이름으로 저장'
 
 /**
  * A FakeDesktop with KakaoTalk's photo viewer: a double-click opens a viewer titled after the window clicked,
- * Ctrl+S there opens the Save As dialog, Return there writes the next of `files` to the typed `Z:` path with `.png`
- * added, and Escape closes the focused window.
+ * without focus, as the app does; a click on a window this desktop opened focuses it. Ctrl+S in the viewer opens
+ * the Save As dialog (focused), Return there writes the next of `files` to the typed `Z:` path with `.png` added,
+ * and Escape closes the focused window.
  */
 export class ViewerDesktop extends FakeDesktop {
   /** What a double-click opens: the viewer, nothing (a text bubble), or another window (a profile picture). */
@@ -104,21 +108,27 @@ export class ViewerDesktop extends FakeDesktop {
   dirAtSave: string[][] = []
   /** True: the focus goes back to the window behind right after the path is typed. */
   losesFocusAfterTyping = false
+  /** A window drawn over every window this desktop opens, as a popup over the viewer would be. */
+  coveredBy: DesktopWindow | null = null
   private typed = ''
   private nextId = 100
   constructor(readonly files: Buffer[]) {
     super()
   }
-  private open(name: string) {
+  private open(name: string, focus: boolean) {
     const win = { id: String(this.nextId++), name, x: 100, y: 100, width: 565, height: 510 }
     this.windows = [win, ...this.windows]
-    this.active = [win]
+    if (focus) this.active = [win]
   }
   private closeFocused() {
     const win = this.active[0]
     if (!win) return
     this.windows = this.windows.filter((w) => w.id !== win.id)
     this.active = [this.windows[0] ?? null]
+  }
+  override async windowAt(x: number, y: number) {
+    const under = await super.windowAt(x, y)
+    return this.coveredBy !== null && under !== null && Number(under.id) >= 100 ? this.coveredBy : under
   }
   override async click(
     x: number | undefined,
@@ -129,8 +139,10 @@ export class ViewerDesktop extends FakeDesktop {
   ) {
     const under = x === undefined || y === undefined ? null : await this.windowAt(x, y)
     await super.click(x, y, button, count, modifiers)
-    if (count !== 2 || under === null || this.opens === 'nothing') return
-    this.open(this.opens === 'viewer' ? `${under.name} ${VIEWER_DATE}` : '프로필')
+    if (under === null) return
+    if (count === 1 && Number(under.id) >= 100) this.active = [under]
+    if (count !== 2 || this.opens === 'nothing') return
+    this.open(this.opens === 'viewer' ? `${under.name} ${VIEWER_DATE}` : '프로필', false)
   }
   override async typeText(text: string) {
     await super.typeText(text)
@@ -140,7 +152,7 @@ export class ViewerDesktop extends FakeDesktop {
   override async key(combo: string, repeat?: number) {
     await super.key(combo, repeat)
     const win = this.active[0]
-    if (combo === 'ctrl+s' && win?.name.endsWith(` ${VIEWER_DATE}`)) this.open(SAVE_DIALOG)
+    if (combo === 'ctrl+s' && win?.name.endsWith(` ${VIEWER_DATE}`)) this.open(SAVE_DIALOG, true)
     else if (combo === 'Return' && win?.name === SAVE_DIALOG) {
       const path = this.typed.slice('Z:'.length).replaceAll('\\', '/')
       this.dirAtSave.push(readdirSync(dirname(path)))

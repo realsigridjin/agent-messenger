@@ -25,17 +25,17 @@ export interface PhotoSaveContext {
 
 /** Title of the Save As dialog in Korean and English builds. */
 const SAVE_DIALOG_TITLES = new Set(['다른 이름으로 저장', 'Save As'])
-/** Each wait (viewer, dialog, file, closing) looks this many times, this far apart: 15 s. */
+/** Each wait (viewer, dialog, focus, file, closing) looks this many times, this far apart: 15 s. */
 const WAIT_TRIES = 75
 const POLL_MS = 200
 
 /**
  * Saves the photo at screen point `at` in the chat window `chat` with KakaoTalk's own viewer: a double-click
- * opens the viewer, Ctrl+S its Save As dialog, and the dialog gets a path in `ctx.dir`. Keys go only to windows
- * this step saw open and checked right before each key: the viewer is the new focused window titled
- * `<chat title> <date>`, the dialog the new focused window with the dialog's exact title, and the typed path is
- * ours, never the model's. The viewer, and a dialog an error left open, are closed with Escape while they have
- * focus. Returns the file and the viewer as it showed the photo.
+ * opens the viewer (without focus), a click in its middle (on the photo) focuses it, Ctrl+S opens its Save As dialog, and the
+ * dialog gets a path in `ctx.dir`. Input goes only to windows this step saw open: the viewer is the one new window
+ * titled `<chat title> <date>`, the dialog the one new window with the dialog's exact title, each must have focus
+ * for its keys (checked again right before Return), and the typed path is ours, never the model's. The viewer, and
+ * a dialog an error left open, are closed with Escape. Returns the file and the viewer as it showed the photo.
  */
 export async function savePhotoFromViewer(
   ctx: PhotoSaveContext,
@@ -46,22 +46,19 @@ export async function savePhotoFromViewer(
   const before = new Set(await desktop.visibleWindowIds())
   await ctx.beforeAction()
   await desktop.click(at[0], at[1], 'left', 2)
-  const viewer = await newFocusedWindow(ctx, before, 'the photo viewer', (w) => w.name.startsWith(`${chat.name} `))
+  const viewer = await newWindow(ctx, before, 'the photo viewer', (w) => w.name.startsWith(`${chat.name} `))
   let dialog: DesktopWindow | null = null
   try {
-    const shown = crop(
-      decodePng(await desktop.screenshot()),
-      viewer.x,
-      viewer.y,
-      viewer.x + viewer.width,
-      viewer.y + viewer.height,
-    )
+    const now = await focus(ctx, viewer)
+    if (now === null) throw lostFocus(viewer)
+    const shown = crop(decodePng(await desktop.screenshot()), now.x, now.y, now.x + now.width, now.y + now.height)
     await assertFocused(desktop, viewer)
     await ctx.beforeAction()
     await desktop.key('ctrl+s')
-    dialog = await newFocusedWindow(ctx, new Set([...before, viewer.id]), 'its Save As dialog', (w) =>
+    dialog = await newWindow(ctx, new Set([...before, viewer.id]), 'its Save As dialog', (w) =>
       SAVE_DIALOG_TITLES.has(w.name),
     )
+    if (!(await focused(ctx, dialog))) throw lostFocus(dialog)
     await desktop.key('ctrl+a')
     await desktop.typeText(`Z:${join(ctx.dir, ctx.name).replaceAll('/', '\\')}`)
     await assertFocused(desktop, dialog)
@@ -76,28 +73,58 @@ export async function savePhotoFromViewer(
   }
 }
 
-/** The window that takes focus after a step, which must be new and pass `is`. */
-async function newFocusedWindow(
+/** The one window that appeared since `before`, which must pass `is`. */
+async function newWindow(
   ctx: PhotoSaveContext,
   before: ReadonlySet<string>,
   what: string,
   is: (w: DesktopWindow) => boolean,
 ): Promise<DesktopWindow> {
   for (let i = 0; i < WAIT_TRIES; i++) {
-    const win = await ctx.desktop.activeWindow()
-    if (win !== null && !before.has(win.id)) {
-      if (is(win)) return win
-      throw new KakaoDesktopError(`"${win.name}" opened instead of ${what}; it is not a photo.`, 'action_failed')
+    const fresh = (await ctx.desktop.visibleWindowIds()).filter((id) => !before.has(id))
+    const wins = (await Promise.all(fresh.map((id) => ctx.desktop.window(id)))).filter((w) => w !== null)
+    if (wins.length === 1 && is(wins[0]!)) return wins[0]!
+    if (wins.length > 0) {
+      const names = wins.map((w) => `"${w.name}"`).join(', ')
+      throw new KakaoDesktopError(`${names} opened instead of ${what}; that is not a photo.`, 'action_failed')
     }
     await ctx.sleep(POLL_MS)
   }
   throw new KakaoDesktopError(`${what} did not open; the region is not a photo.`, 'action_failed')
 }
 
+/**
+ * Gives `win` the keyboard with a click in its middle, where it is now (a window can move), once that point is on
+ * `win`: the app takes keys only after a click inside it, not on its title bar. The viewer's middle is its photo, and
+ * the Save As dialog's its file list, where a click selects at most. Returns where `win` is, or null when the point
+ * is not on it or it never gets focus.
+ */
+async function focus(ctx: PhotoSaveContext, win: DesktopWindow): Promise<DesktopWindow | null> {
+  const now = await ctx.desktop.window(win.id)
+  if (now === null) return null
+  const x = Math.round(now.x + now.width / 2)
+  const y = Math.round(now.y + now.height / 2)
+  if ((await ctx.desktop.windowAt(x, y))?.id !== win.id) return null
+  await ctx.beforeAction()
+  await ctx.desktop.click(x, y, 'left', 1)
+  return (await focused(ctx, win)) ? now : null
+}
+
+/** Whether `win` has focus within the wait. */
+async function focused(ctx: PhotoSaveContext, win: DesktopWindow): Promise<boolean> {
+  for (let i = 0; i < WAIT_TRIES; i++) {
+    if ((await ctx.desktop.activeWindow())?.id === win.id) return true
+    await ctx.sleep(POLL_MS)
+  }
+  return false
+}
+
+function lostFocus(win: DesktopWindow): KakaoDesktopError {
+  return new KakaoDesktopError(`"${win.name}" does not have focus; nothing more was pressed.`, 'action_failed')
+}
+
 async function assertFocused(desktop: DesktopController, win: DesktopWindow): Promise<void> {
-  const active = await desktop.activeWindow()
-  if (active?.id === win.id) return
-  throw new KakaoDesktopError(`"${win.name}" lost focus; nothing more was pressed.`, 'action_failed')
+  if ((await desktop.activeWindow())?.id !== win.id) throw lostFocus(win)
 }
 
 /** The one file the dialog wrote to `ctx.dir`, once its size holds still between two looks. */
@@ -116,12 +143,17 @@ async function savedFile(ctx: PhotoSaveContext): Promise<string> {
   throw new KakaoDesktopError('The Save As dialog wrote no file.', 'action_failed')
 }
 
-/** Escape to `win` while it has focus, until it is gone; a window that stays open is left to the task. */
+/**
+ * Escape to `win` once it has focus (from a click in its middle when it lacks it), until it is gone. A window
+ * that cannot get focus or does not close is left open for the task, which sees it on its next screenshot.
+ */
 async function closeWindow(ctx: PhotoSaveContext, win: DesktopWindow): Promise<void> {
   let pressed = false
   for (let i = 0; i < WAIT_TRIES; i++) {
     if (!(await ctx.desktop.visibleWindowIds()).includes(win.id)) return
-    if (!pressed && (await ctx.desktop.activeWindow())?.id === win.id) {
+    if (!pressed) {
+      const ready = (await ctx.desktop.activeWindow())?.id === win.id || (await focus(ctx, win)) !== null
+      if (!ready) return
       await ctx.desktop.key('Escape')
       pressed = true
     }

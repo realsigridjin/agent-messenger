@@ -467,6 +467,16 @@ describe('ComputerAgent', () => {
       expect(desktop.calls.filter((c) => ['click', 'key', 'typeText'].includes(c.op))).toEqual([])
     })
 
+    it('clicks and presses nothing more when the viewer is covered', async () => {
+      const desktop = viewerDesktop(Buffer.from('x'))
+      desktop.coveredBy = { id: '9', name: '알림', x: 0, y: 0, width: 1920, height: 1080 }
+      const client = new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()])
+      await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run({ ...task(), savePhotos: 1 })
+      expect(lastToolResults(client.requests[1]!)[0]!.is_error).toBe(true)
+      expect(desktop.calls.filter((c) => c.op === 'click').map((c) => c.args[3])).toEqual([2])
+      expect(keys(desktop)).toEqual([])
+    })
+
     it('presses nothing unless the viewer opens, and not Return once the dialog has lost focus', async () => {
       for (const opens of ['nothing', 'profile'] as const) {
         const other = viewerDesktop(Buffer.from('x'))
