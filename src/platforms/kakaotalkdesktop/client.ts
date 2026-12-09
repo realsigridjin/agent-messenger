@@ -296,7 +296,7 @@ export class KakaoTalkDesktopClient {
   async chatPhotos(chat: ChatTarget, limit = 10): Promise<KakaoDesktopChatPhotos> {
     const { result, photos, target } = await this.lock.withLock(() =>
       this.openChat(chat, (want) => ({
-        instruction: `${openStep(want)} Find the last ${limit} photos in the chat, scrolling up in the chat window if needed. Save each with save_photo, its region being the picture itself, without the bubble's name or time around it; when several photos are shown together as a grid, save each picture of the grid on its own. Look at each image save_photo shows you and save that photo again if it is not the whole picture. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count, and for each photo, oldest first, the number save_photo gave it, its sender and its time.`,
+        instruction: `${openStep(want)} Find the last photos in the chat, up to ${limit}, scrolling up in the chat window if needed; a chat with fewer photos, or none, is a success with the ones it has. Save each with save_photo, its region being the picture itself, without the bubble's name or time around it; when several photos are shown together as a grid, save each picture of the grid on its own. Look at each image save_photo shows you and save that photo again if it is not the whole picture. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count, and for each photo, oldest first, the number save_photo gave it, its sender and its time.`,
         resultSchema: {
           type: 'object',
           properties: {
