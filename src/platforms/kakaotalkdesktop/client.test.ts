@@ -178,6 +178,11 @@ describe('KakaoTalkDesktopClient', () => {
 
     const invented = setup([saving, photos({ photo: 3, sender: '꽃집' })], roomy, { desktop: files() })
     await expect(invented.client.chatPhotos(CHAT)).rejects.toMatchObject({ code: 'model_error' })
+
+    // A large --limit (e.g. 20) gets enough model steps to save photos one by one past DEFAULT_MAX_STEPS (20).
+    const steps = Array.from({ length: 21 }, () => reply([toolUse('screenshot', {})]))
+    const many = setup([...steps, photos()], roomy)
+    expect(await many.client.chatPhotos(CHAT, 20)).toEqual({ chat: CHAT, requested: CHAT, photos: [] })
   })
 
   describe('a name not found as written', () => {

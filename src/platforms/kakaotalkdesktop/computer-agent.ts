@@ -83,6 +83,10 @@ export interface AgentTask<T> {
    * code's own inputs never reach a message box, so read-only tasks may use it.
    */
   savePhotos?: number
+  /**
+   * Raises the step limit for this task when the agent's default is smaller (e.g. saving up to 20 photos one by one).
+   */
+  maxSteps?: number
 }
 
 /** A task's save_photo budget and the directory its files pass through. */
@@ -293,8 +297,8 @@ export class ComputerAgent {
         beforeAction: () => this.pacer.beforeAction(),
         dir,
         name: `${saved.length + 1}`,
+        screen: { width: shot.screenWidth, height: shot.screenHeight },
       },
-      chat,
       at,
     )
     saved.push(photo)
@@ -387,8 +391,9 @@ export class ComputerAgent {
       },
     ]
 
+    const maxSteps = Math.max(this.maxSteps, task.maxSteps ?? 0)
     let nudges = 0
-    while (usage.steps < this.maxSteps) {
+    while (usage.steps < maxSteps) {
       usage.steps++
       const response = await this.client.messages.create({
         model: this.model,
@@ -491,7 +496,7 @@ export class ComputerAgent {
       }
       messages.push({ role: 'user', content: results })
     }
-    throw new KakaoDesktopError(`No result after ${this.maxSteps} model steps.`, 'step_limit')
+    throw new KakaoDesktopError(`No result after ${maxSteps} model steps.`, 'step_limit')
   }
 
   private async execute(

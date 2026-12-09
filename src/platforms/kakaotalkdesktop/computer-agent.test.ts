@@ -520,5 +520,35 @@ describe('ComputerAgent', () => {
       expect(lastToolResults(second.requests[1]!)[0]!.is_error).toBe(true)
       expect(keys(unfocused)).not.toContain('Return')
     })
+
+    it('saves a group-chat photo whose viewer title names the sender, even when placed partly off-screen', async () => {
+      const original = Buffer.from('original group photo bytes')
+      const desktop = viewerDesktop(original)
+      // Group chat titled '꽃집' while the photo was sent by '엄마', and Wine placed the viewer partly off-screen
+      // so its raw midpoint (-68) is negative while its visible part [0, 215] is on-screen.
+      desktop.viewerTitle = '엄마 2026-12-09'
+      desktop.viewerX = -350
+      const client = new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()])
+      const run = await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run({
+        ...task(),
+        savePhotos: 1,
+      })
+      expect(run.photos).toEqual([{ data: original, ext: 'png' }])
+      const focusClick = desktop.calls.filter((c) => c.op === 'click')[1]!
+      expect(focusClick.args[0] as number).toBeGreaterThanOrEqual(0)
+      expect(focusClick.args[0] as number).toBeLessThan(215)
+      expect(desktop.windows).toEqual([CHAT_WINDOW, MAIN_WINDOW])
+
+      // Titles without "<sender> YYYY-MM-DD" are still rejected with no keys pressed.
+      for (const badTitle of ['엄마', ' 2026-12-09', '2026-12-09', '엄마 2026-12-09 extra']) {
+        const bad = viewerDesktop(Buffer.from('x'))
+        bad.viewerTitle = badTitle
+        const c = new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()])
+        const out = await new ComputerAgent(c, bad, { pacer: pacer(), sleep: noSleep }).run({ ...task(), savePhotos: 1 })
+        expect(out.photos).toEqual([])
+        expect(lastToolResults(c.requests[1]!)[0]!.is_error).toBe(true)
+        expect(keys(bad)).toEqual([])
+      }
+    })
   })
 })
