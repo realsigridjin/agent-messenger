@@ -110,6 +110,9 @@ export class ViewerDesktop extends FakeDesktop {
   losesFocusAfterTyping = false
   /** A window drawn over every window this desktop opens, as a popup over the viewer would be. */
   coveredBy: DesktopWindow | null = null
+  /** The title and focus of the window Ctrl+S opens in the viewer. */
+  dialogTitle = SAVE_DIALOG
+  dialogTakesFocus = true
   private typed = ''
   private nextId = 100
   constructor(readonly files: Buffer[]) {
@@ -152,7 +155,7 @@ export class ViewerDesktop extends FakeDesktop {
   override async key(combo: string, repeat?: number) {
     await super.key(combo, repeat)
     const win = this.active[0]
-    if (combo === 'ctrl+s' && win?.name.endsWith(` ${VIEWER_DATE}`)) this.open(SAVE_DIALOG, true)
+    if (combo === 'ctrl+s' && win?.name.endsWith(` ${VIEWER_DATE}`)) this.open(this.dialogTitle, this.dialogTakesFocus)
     else if (combo === 'Return' && win?.name === SAVE_DIALOG) {
       const path = this.typed.slice('Z:'.length).replaceAll('\\', '/')
       this.dirAtSave.push(readdirSync(dirname(path)))

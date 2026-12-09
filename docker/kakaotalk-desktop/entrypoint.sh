@@ -59,7 +59,13 @@ token="${KAKAOTALK_DESKTOP_SERVE_TOKEN:-}"
 token="${token#"${token%%[![:space:]]*}"}"
 token="${token%"${token##*[![:space:]]}"}"
 if [ "${#token}" -ge 32 ]; then
-  ( while true; do agent-kakaotalk-desktop serve --port "${KAKAOTALK_DESKTOP_SERVE_PORT:-8787}" || true; sleep 5; done ) &
+  # A serve that died mid-task (OOM, SIGKILL) skipped its cleanup: a chat photo it was saving would stay in this
+  # container's /tmp (not a volume) until the container is recreated. Sweep those photo dirs before every start.
+  ( while true; do
+      rm -rf "${TMPDIR:-/tmp}"/kakao-photos-*
+      agent-kakaotalk-desktop serve --port "${KAKAOTALK_DESKTOP_SERVE_PORT:-8787}" || true
+      sleep 5
+    done ) &
 elif [ -n "$token" ]; then
   echo "kakaotalk-desktop: KAKAOTALK_DESKTOP_SERVE_TOKEN has ${#token} characters, serve needs at least 32; not serving the API" >&2
 fi

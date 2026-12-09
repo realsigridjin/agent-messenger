@@ -467,6 +467,28 @@ describe('ComputerAgent', () => {
       expect(desktop.calls.filter((c) => ['click', 'key', 'typeText'].includes(c.op))).toEqual([])
     })
 
+    it('types nothing unless Ctrl+S opened the Save As dialog itself, with focus', async () => {
+      const run = async (desktop: ViewerDesktop) => {
+        const client = new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()])
+        const out = await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run({
+          ...task(),
+          savePhotos: 1,
+        })
+        expect(out.photos).toEqual([])
+        expect(lastToolResults(client.requests[1]!)[0]!.is_error).toBe(true)
+        expect(desktop.calls.filter((c) => c.op === 'typeText')).toEqual([])
+        expect(keys(desktop)).not.toContain('ctrl+a')
+      }
+      // A window with another title (a forward dialog) gets no keys and no path.
+      const forward = viewerDesktop(Buffer.from('x'))
+      forward.dialogTitle = '전달'
+      await run(forward)
+      // The dialog itself, without focus, gets none either: the keys would land in another window.
+      const unfocused = viewerDesktop(Buffer.from('x'))
+      unfocused.dialogTakesFocus = false
+      await run(unfocused)
+    })
+
     it('clicks and presses nothing more when the viewer is covered', async () => {
       const desktop = viewerDesktop(Buffer.from('x'))
       desktop.coveredBy = { id: '9', name: '알림', x: 0, y: 0, width: 1920, height: 1080 }
