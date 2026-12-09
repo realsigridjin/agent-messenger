@@ -96,7 +96,7 @@ export const VIEWER_DATE = '2026-12-09'
 export const SAVE_DIALOG = '다른 이름으로 저장'
 
 /**
- * A FakeDesktop with KakaoTalk's photo viewer: a double-click opens a viewer titled after the window clicked,
+ * A FakeDesktop with KakaoTalk's photo viewer: a double-click opens a viewer titled `<sender> <date>`,
  * without focus, as the app does; a click on a window this desktop opened focuses it. Ctrl+S in the viewer opens
  * the Save As dialog (focused), Return there writes the next of `files` to the typed `Z:` path with `.png` added,
  * and Escape closes the focused window.
@@ -104,6 +104,10 @@ export const SAVE_DIALOG = '다른 이름으로 저장'
 export class ViewerDesktop extends FakeDesktop {
   /** What a double-click opens: the viewer, nothing (a text bubble), or another window (a profile picture). */
   opens: 'viewer' | 'nothing' | 'profile' = 'viewer'
+  /** Exact title of the window a double-click opens, overriding `opens` when set (e.g. a group sender or bad title). */
+  viewerTitle: string | undefined
+  /** Left edge of the opened viewer window (negative when KakaoTalk places it partly off-screen). */
+  viewerX = 100
   /** What the save directory held each time the dialog was about to write a file. */
   dirAtSave: string[][] = []
   /** True: the focus goes back to the window behind right after the path is typed. */
@@ -118,8 +122,8 @@ export class ViewerDesktop extends FakeDesktop {
   constructor(readonly files: Buffer[]) {
     super()
   }
-  private open(name: string, focus: boolean) {
-    const win = { id: String(this.nextId++), name, x: 100, y: 100, width: 565, height: 510 }
+  private open(name: string, focus: boolean, x = 100) {
+    const win = { id: String(this.nextId++), name, x, y: 100, width: 565, height: 510 }
     this.windows = [win, ...this.windows]
     if (focus) this.active = [win]
   }
@@ -131,7 +135,19 @@ export class ViewerDesktop extends FakeDesktop {
   }
   override async windowAt(x: number, y: number) {
     const under = await super.windowAt(x, y)
-    return this.coveredBy !== null && under !== null && Number(under.id) >= 100 ? this.coveredBy : under
+    const c = this.coveredBy
+    if (
+      c !== null &&
+      under !== null &&
+      Number(under.id) >= 100 &&
+      x >= c.x &&
+      x < c.x + c.width &&
+      y >= c.y &&
+      y < c.y + c.height
+    ) {
+      return c
+    }
+    return under
   }
   override async click(
     x: number | undefined,
@@ -145,7 +161,8 @@ export class ViewerDesktop extends FakeDesktop {
     if (under === null) return
     if (count === 1 && Number(under.id) >= 100) this.active = [under]
     if (count !== 2 || this.opens === 'nothing') return
-    this.open(this.opens === 'viewer' ? `${under.name} ${VIEWER_DATE}` : '프로필', false)
+    const title = this.viewerTitle ?? (this.opens === 'viewer' ? `${under.name} ${VIEWER_DATE}` : '프로필')
+    this.open(title, false, this.viewerX)
   }
   override async typeText(text: string) {
     await super.typeText(text)

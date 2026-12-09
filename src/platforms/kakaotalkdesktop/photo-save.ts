@@ -21,8 +21,15 @@ export interface PhotoSaveContext {
   dir: string
   /** The file's name without extension; the save dialog adds the extension of the photo's type. */
   name: string
+  /** Display dimensions in real pixels, used to keep the focus click inside the visible part of a window. */
+  screen: { width: number; height: number }
 }
 
+/**
+ * Title of KakaoTalk's photo viewer: `<sender name> YYYY-MM-DD`. In a group chat (or for a photo the account owner
+ * sent in a 1:1 chat), the prefix is the sender's name, not the chat window's title.
+ */
+const VIEWER_TITLE = /\S\s+\d{4}-\d{2}-\d{2}$/
 /** Title of the Save As dialog in Korean and English builds. */
 const SAVE_DIALOG_TITLES = new Set(['다른 이름으로 저장', 'Save As'])
 /** Each wait (viewer, dialog, focus, file, closing) looks this many times, this far apart: 15 s. */
@@ -30,23 +37,22 @@ const WAIT_TRIES = 75
 const POLL_MS = 200
 
 /**
- * Saves the photo at screen point `at` in the chat window `chat` with KakaoTalk's own viewer: a double-click
- * opens the viewer (without focus), a click in its middle (on the photo) focuses it, Ctrl+S opens its Save As dialog, and the
+ * Saves the photo at screen point `at` in a chat window with KakaoTalk's own viewer: a double-click opens the viewer
+ * (without focus), a click in its visible middle (on the photo) focuses it, Ctrl+S opens its Save As dialog, and the
  * dialog gets a path in `ctx.dir`. Input goes only to windows this step saw open: the viewer is the one new window
- * titled `<chat title> <date>`, the dialog the one new window with the dialog's exact title, each must have focus
- * for its keys (checked again right before Return), and the typed path is ours, never the model's. The viewer, and
- * a dialog an error left open, are closed with Escape. Returns the file and the viewer as it showed the photo.
+ * titled `<sender> YYYY-MM-DD`, the dialog the one new window with the dialog's exact title, each must have focus for
+ * its keys (checked again right before Return), and the typed path is ours, never the model's. The viewer, and a
+ * dialog an error left open, are closed with Escape. Returns the file and the viewer as it showed the photo.
  */
 export async function savePhotoFromViewer(
   ctx: PhotoSaveContext,
-  chat: DesktopWindow,
   at: [number, number],
 ): Promise<{ photo: SavedPhoto; shown: RgbaImage }> {
   const { desktop } = ctx
   const before = new Set(await desktop.visibleWindowIds())
   await ctx.beforeAction()
   await desktop.click(at[0], at[1], 'left', 2)
-  const viewer = await newWindow(ctx, before, 'the photo viewer', (w) => w.name.startsWith(`${chat.name} `))
+  const viewer = await newWindow(ctx, before, 'the photo viewer', (w) => VIEWER_TITLE.test(w.name))
   let dialog: DesktopWindow | null = null
   try {
     const now = await focus(ctx, viewer)
@@ -102,8 +108,14 @@ async function newWindow(
 async function focus(ctx: PhotoSaveContext, win: DesktopWindow): Promise<DesktopWindow | null> {
   const now = await ctx.desktop.window(win.id)
   if (now === null) return null
-  const x = Math.round(now.x + now.width / 2)
-  const y = Math.round(now.y + now.height / 2)
+  // KakaoTalk can place the photo viewer partly off-screen (e.g. negative X); click the middle of its visible part.
+  const x0 = Math.max(0, now.x)
+  const y0 = Math.max(0, now.y)
+  const x1 = Math.min(ctx.screen.width, now.x + now.width)
+  const y1 = Math.min(ctx.screen.height, now.y + now.height)
+  if (x1 <= x0 || y1 <= y0) return null
+  const x = Math.floor((x0 + x1) / 2)
+  const y = Math.floor((y0 + y1) / 2)
   if ((await ctx.desktop.windowAt(x, y))?.id !== win.id) return null
   await ctx.beforeAction()
   await ctx.desktop.click(x, y, 'left', 1)

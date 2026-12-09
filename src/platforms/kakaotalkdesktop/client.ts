@@ -334,6 +334,8 @@ export class KakaoTalkDesktopClient {
         clickNewWindows: typeof want !== 'string',
         // Room to save a photo again when the first cut missed part of it.
         savePhotos: limit * 2,
+        // Saving up to `limit` photos one by one (plus opening, scrolling and closing) can exceed DEFAULT_MAX_STEPS.
+        maxSteps: limit * 2 + 10,
       })),
     )
     if (!isRequestedChat(target, result, result.chat_title)) {
