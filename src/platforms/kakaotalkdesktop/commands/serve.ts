@@ -102,7 +102,7 @@ function authorized(header: string | null, token: string): boolean {
  *   GET  /health                            no auth
  *   POST /chats    {limit?, unread? | query?, purpose?: "watch"} chat rows with kind and changed (nothing is marked read)
  *   POST /messages {chat|self, limit?}       last messages, the chat they came from, new/unreported/gap (marks it read)
- *   POST /photos   {chat|self, limit?}       last photos as base64 PNGs with sender and time (marks it read)
+ *   POST /photos   {chat|self, limit?}       last photos as the app's own files (base64, ext) with sender and time (marks it read)
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
  *   POST /send     {chat|self, text}         one message (only with allowSend); self: true = 나와의 채팅
@@ -241,10 +241,9 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
           await serial(async () => {
             const client = opts.createClient()
             const { photos, ...read } = await client.chatPhotos(self ? SELF_CHAT : chat, limit)
-            const data = photos.map(({ png, ...photo }) => ({
+            const data = photos.map(({ data: bytes, ...photo }) => ({
               ...photo,
-              mime_type: 'image/png',
-              data_base64: png.toString('base64'),
+              data_base64: bytes.toString('base64'),
             }))
             return { data, ...read, usage: client.usage }
           }),

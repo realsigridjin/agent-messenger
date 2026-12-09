@@ -89,7 +89,7 @@ function fakeClient(log: string[], delay = 0) {
       return {
         chat: resolve(chat),
         ...requested(target),
-        photos: [{ sender: 'me', time: 'PM 3:50', png: Buffer.from('png') }],
+        photos: [{ sender: 'me', time: 'PM 3:50', data: Buffer.from('jpg'), ext: 'jpg' }],
       }
     },
     async readChat(target: ChatTarget, limit: number) {
@@ -423,12 +423,12 @@ describe('createReadApi', () => {
     expect(log).toEqual(['read:(self):20', 'send:(self):hi', 'read:me:20'])
   })
 
-  it('returns photos as base64 PNGs with sender and time, at most 20, for a chat or the self chat', async () => {
+  it("returns photos as the app's files (base64 and extension) with sender and time, at most 20, for a chat or the self chat", async () => {
     const log: string[] = []
     const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
     const res = await (await api(post('/photos', { chat: '길동님', limit: 50 }))).json()
     expect(res).toMatchObject({ chat: '홍길동', requested: '길동님', usage: { steps: 1 } })
-    expect(res.data).toEqual([{ sender: 'me', time: 'PM 3:50', mime_type: 'image/png', data_base64: 'cG5n' }])
+    expect(res.data).toEqual([{ sender: 'me', time: 'PM 3:50', ext: 'jpg', data_base64: 'anBn' }])
     await api(post('/photos', { self: true }))
     expect((await api(post('/photos', { chat: 'a', self: true }))).status).toBe(400)
     expect(log).toEqual(['photos:길동님:20', 'photos:(self):10'])

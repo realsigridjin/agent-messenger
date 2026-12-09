@@ -7,11 +7,10 @@ import { MAX_ATTACHMENT_BYTES } from './attachment'
 import { confirmsNewAttachment, confirmsNewBubble, KakaoTalkDesktopClient, SELF_CHAT } from './client'
 import { ComputerAgent } from './computer-agent'
 import type { DesktopWindow } from './controller'
-import { decodePng } from './image'
 import { FileLock } from './lock'
 import { sameChat } from './names'
 import { ActionPacer, SendLimiter, type Sleep } from './pacing'
-import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse } from './test-helpers'
+import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse, ViewerDesktop } from './test-helpers'
 import { KakaoDesktopError } from './types'
 
 const finish = (result: unknown) => reply([toolUse('finish', { success: true, note: '', result }, null)])
@@ -38,9 +37,9 @@ const chatWindow = (name: string, id = '2'): DesktopWindow => ({ id, name, x: 0,
 function setup(
   replies: ReturnType<typeof finish>[],
   caps = roomy,
-  extra: { now?: () => number; lockSleep?: Sleep; sleep?: Sleep } = {},
+  extra: { now?: () => number; lockSleep?: Sleep; sleep?: Sleep; desktop?: FakeDesktop } = {},
 ) {
-  const desktop = new FakeDesktop()
+  const desktop = extra.desktop ?? new FakeDesktop()
   desktop.windows = [chatWindow(CHAT), MAIN_WINDOW]
   desktop.active = [chatWindow(CHAT)]
   const api = new ScriptedClient(replies)
@@ -154,10 +153,10 @@ describe('KakaoTalkDesktopClient', () => {
     await expect(wrong.client.readChat(CHAT)).rejects.toMatchObject({ code: 'task_failed' })
   })
 
-  it('returns the photos the model saved, by the numbers it reports, the last `limit` of them', async () => {
+  it("returns the app's files of the photos the model saved, by the numbers it reports, the last `limit` of them", async () => {
     const saving = reply([
-      toolUse('save_photo', { region: [0, 0, 64, 36] }, null),
-      toolUse('save_photo', { region: [0, 0, 128, 72] }, null),
+      toolUse('save_photo', { region: [300, 200, 400, 300] }, null),
+      toolUse('save_photo', { region: [300, 320, 400, 420] }, null),
     ])
     const photos = (...list: { photo: number; sender: string }[]) =>
       finish({
@@ -166,12 +165,18 @@ describe('KakaoTalkDesktopClient', () => {
         is_self_chat: false,
         photos: list.map((p) => ({ ...p, time: '오후 3:10' })),
       })
-    const { client } = setup([saving, photos({ photo: 2, sender: '꽃집' }, { photo: 1, sender: 'me' })])
+    const files = () => new ViewerDesktop([Buffer.from('first file'), Buffer.from('second file')])
+    const { client } = setup([saving, photos({ photo: 2, sender: '꽃집' }, { photo: 1, sender: 'me' })], roomy, {
+      desktop: files(),
+    })
     const read = await client.chatPhotos(CHAT, 1)
-    expect(read).toMatchObject({ chat: CHAT, requested: CHAT, photos: [{ sender: 'me', time: '오후 3:10' }] })
-    expect(decodePng(read.photos[0]!.png).width).toBe(96)
+    expect(read).toEqual({
+      chat: CHAT,
+      requested: CHAT,
+      photos: [{ sender: 'me', time: '오후 3:10', data: Buffer.from('first file'), ext: 'png' }],
+    })
 
-    const invented = setup([saving, photos({ photo: 3, sender: '꽃집' })])
+    const invented = setup([saving, photos({ photo: 3, sender: '꽃집' })], roomy, { desktop: files() })
     await expect(invented.client.chatPhotos(CHAT)).rejects.toMatchObject({ code: 'model_error' })
   })
 

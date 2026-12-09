@@ -44,6 +44,8 @@ export interface DesktopController {
   activeWindow(): Promise<DesktopWindow | null>
   /** Ids of the app windows visible now, the same ids `windowAt` and `activeWindow` give. */
   visibleWindowIds(): Promise<string[]>
+  /** The app window with an id `visibleWindowIds` gave, as `windowAt` names it, or null when it is gone. */
+  window(id: string): Promise<DesktopWindow | null>
   /**
    * Puts every popup stacked above the app window `over` (a tooltip, balloon or promotion the app
    * drew on top) underneath the app's windows, without sending the app any input.
@@ -386,6 +388,10 @@ export class X11Controller implements DesktopController {
     const res = await this.exec('xdotool', ['getactivewindow'], { env: this.env })
     const id = res.stdout.toString('utf8').trim()
     return res.code === 0 && /^\d+$/.test(id) ? this.clientWindow(id) : null
+  }
+
+  async window(id: string): Promise<DesktopWindow | null> {
+    return this.clientWindow(id)
   }
 
   /** The listed clients that are visible: xdotool's search also finds frames and the app's child windows. */

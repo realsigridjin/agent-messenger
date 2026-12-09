@@ -1,3 +1,6 @@
+import { readdirSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
+
 import type Anthropic from '@anthropic-ai/sdk'
 
 import type { DesktopController, DesktopWindow, MouseButton, ScrollDirection } from './controller'
@@ -78,11 +81,87 @@ export class FakeDesktop implements DesktopController {
   async visibleWindowIds() {
     return this.visible ?? this.windows.map((w) => w.id)
   }
+  async window(id: string) {
+    return this.windows.find((w) => w.id === id) ?? null
+  }
   async activeWindow() {
     return (this.active.length > 1 ? this.active.shift() : this.active[0]) ?? null
   }
   async lowerPopupsAbove(over: DesktopWindow) {
     this.log('lowerPopupsAbove', over.id)
+  }
+}
+
+export const VIEWER_DATE = '2026-12-09'
+export const SAVE_DIALOG = '다른 이름으로 저장'
+
+/**
+ * A FakeDesktop with KakaoTalk's photo viewer: a double-click opens a viewer titled after the window clicked,
+ * without focus, as the app does; a click on a window this desktop opened focuses it. Ctrl+S in the viewer opens
+ * the Save As dialog (focused), Return there writes the next of `files` to the typed `Z:` path with `.png` added,
+ * and Escape closes the focused window.
+ */
+export class ViewerDesktop extends FakeDesktop {
+  /** What a double-click opens: the viewer, nothing (a text bubble), or another window (a profile picture). */
+  opens: 'viewer' | 'nothing' | 'profile' = 'viewer'
+  /** What the save directory held each time the dialog was about to write a file. */
+  dirAtSave: string[][] = []
+  /** True: the focus goes back to the window behind right after the path is typed. */
+  losesFocusAfterTyping = false
+  /** A window drawn over every window this desktop opens, as a popup over the viewer would be. */
+  coveredBy: DesktopWindow | null = null
+  /** The title and focus of the window Ctrl+S opens in the viewer. */
+  dialogTitle = SAVE_DIALOG
+  dialogTakesFocus = true
+  private typed = ''
+  private nextId = 100
+  constructor(readonly files: Buffer[]) {
+    super()
+  }
+  private open(name: string, focus: boolean) {
+    const win = { id: String(this.nextId++), name, x: 100, y: 100, width: 565, height: 510 }
+    this.windows = [win, ...this.windows]
+    if (focus) this.active = [win]
+  }
+  private closeFocused() {
+    const win = this.active[0]
+    if (!win) return
+    this.windows = this.windows.filter((w) => w.id !== win.id)
+    this.active = [this.windows[0] ?? null]
+  }
+  override async windowAt(x: number, y: number) {
+    const under = await super.windowAt(x, y)
+    return this.coveredBy !== null && under !== null && Number(under.id) >= 100 ? this.coveredBy : under
+  }
+  override async click(
+    x: number | undefined,
+    y: number | undefined,
+    button: MouseButton,
+    count: number,
+    modifiers?: string,
+  ) {
+    const under = x === undefined || y === undefined ? null : await this.windowAt(x, y)
+    await super.click(x, y, button, count, modifiers)
+    if (under === null) return
+    if (count === 1 && Number(under.id) >= 100) this.active = [under]
+    if (count !== 2 || this.opens === 'nothing') return
+    this.open(this.opens === 'viewer' ? `${under.name} ${VIEWER_DATE}` : '프로필', false)
+  }
+  override async typeText(text: string) {
+    await super.typeText(text)
+    this.typed = text
+    if (this.losesFocusAfterTyping) this.active = [this.windows[1] ?? null]
+  }
+  override async key(combo: string, repeat?: number) {
+    await super.key(combo, repeat)
+    const win = this.active[0]
+    if (combo === 'ctrl+s' && win?.name.endsWith(` ${VIEWER_DATE}`)) this.open(this.dialogTitle, this.dialogTakesFocus)
+    else if (combo === 'Return' && win?.name === SAVE_DIALOG) {
+      const path = this.typed.slice('Z:'.length).replaceAll('\\', '/')
+      this.dirAtSave.push(readdirSync(dirname(path)))
+      writeFileSync(`${path}.png`, this.files.shift()!)
+      this.closeFocused()
+    } else if (combo === 'Escape') this.closeFocused()
   }
 }
 

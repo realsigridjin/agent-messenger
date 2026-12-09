@@ -288,15 +288,15 @@ export class KakaoTalkDesktopClient {
   }
 
   /**
-   * The last `limit` photos of one chat, oldest first, as the chat window shows them: the model finds
-   * them, scrolling up as needed, and saves each picture with save_photo, which cuts it from the screen
-   * at full resolution and shows the model what it saved; it then reports who sent each saved photo
-   * when. Only reads, like readChat; opening the chat marks it read.
+   * The last `limit` photos of one chat, oldest first: the model finds them, scrolling up as needed, and
+   * saves each picture with save_photo, which saves KakaoTalk's own file of it through the app's photo
+   * viewer (see `savePhotoFromViewer`) and shows the model the viewer; it then reports who sent each
+   * saved photo when. Only reads, like readChat; opening the chat marks it read.
    */
   async chatPhotos(chat: ChatTarget, limit = 10): Promise<KakaoDesktopChatPhotos> {
     const { result, photos, target } = await this.lock.withLock(() =>
       this.openChat(chat, (want) => ({
-        instruction: `${openStep(want)} Find the last photos in the chat, up to ${limit}, scrolling up in the chat window if needed; a chat with fewer photos, or none, is a success with the ones it has. Save each with save_photo, its region being the picture itself, without the bubble's name or time around it; when several photos are shown together as a grid, save each picture of the grid on its own. Look at each image save_photo shows you and save that photo again if it is not the whole picture. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count, and for each photo, oldest first, the number save_photo gave it, its sender and its time.`,
+        instruction: `${openStep(want)} Find the last photos in the chat, up to ${limit}, scrolling up in the chat window if needed; a chat with fewer photos, or none, is a success with the ones it has. Save each with save_photo, its region being the picture itself; when several photos are shown together as a grid, save each picture of the grid on its own, since save_photo saves one picture. Look at each image save_photo shows you, and if it is not the photo you meant, save the right one and report only the right numbers. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count, and for each photo, oldest first, the number save_photo gave it, its sender and its time; the pictures of one grid were sent together, so each of them has the grid's sender and time.`,
         resultSchema: {
           type: 'object',
           properties: {
@@ -343,11 +343,11 @@ export class KakaoTalkDesktopClient {
       chat: typeof target === 'string' ? target : result.chat_title,
       ...requestedOf(chat),
       photos: result.photos.slice(-limit).map(({ photo, sender, time }) => {
-        const png = photos[photo - 1]
-        if (png === undefined) {
+        const saved = photos[photo - 1]
+        if (saved === undefined) {
           throw new KakaoDesktopError(`The model reported photo ${photo}, which save_photo never saved.`, 'model_error')
         }
-        return { sender, time, png }
+        return { sender, time, ...saved }
       }),
     }
   }
