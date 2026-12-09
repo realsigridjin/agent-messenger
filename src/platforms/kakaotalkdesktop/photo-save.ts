@@ -90,6 +90,11 @@ async function newWindow(
     const fresh = (await ctx.desktop.visibleWindowIds()).filter((id) => !before.has(id))
     const wins = (await Promise.all(fresh.map((id) => ctx.desktop.window(id)))).filter((w) => w !== null)
     if (wins.length === 1 && is(wins[0]!)) return wins[0]!
+    // A newly visible window can still be untitled. Wait for its identity without sending it any input.
+    if (fresh.length === 1 && wins.length === 1 && wins[0]?.name.trim() === '') {
+      await ctx.sleep(POLL_MS)
+      continue
+    }
     if (wins.length > 0) {
       const names = wins.map((w) => `"${w.name}"`).join(', ')
       throw new KakaoDesktopError(`${names} opened instead of ${what}; that is not a photo.`, 'action_failed')
