@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'bun:test'
+import { existsSync } from 'node:fs'
+import { dirname } from 'node:path'
 
 import type Anthropic from '@anthropic-ai/sdk'
 import { z } from 'zod'
 
 import { ComputerAgent, type AgentTask } from './computer-agent'
-import { decodePng } from './image'
 import { ActionPacer } from './pacing'
-import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse } from './test-helpers'
+import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse, ViewerDesktop } from './test-helpers'
 
 const pacer = () => new ActionPacer({ minActionGapMs: 0, jitterMs: 0 }, noSleep)
 
@@ -399,25 +400,93 @@ describe('ComputerAgent', () => {
     expect((zoom!.content as Anthropic.ContentBlockParam[])[0]!.type).toBe('image')
   })
 
-  it('offers save_photo only to tasks that save photos, keeps full-resolution cuts and refuses past the limit', async () => {
-    const plain = new ScriptedClient([
-      reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)]),
-    ])
-    expect((await new ComputerAgent(plain, new FakeDesktop(), { pacer: pacer() }).run(task())).photos).toEqual([])
-    expect(plain.requests[0]!.tools!.map((t) => ('name' in t ? t.name : t.type))).not.toContain('save_photo')
+  describe('save_photo', () => {
+    const ok = () => reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)])
+    /** A chat window over the left part of the 1920x1080 screen (shown to the model at 1280x720), the main window behind. */
+    const CHAT_WINDOW = { id: '2', name: '꽃집', x: 0, y: 0, width: 1200, height: 1080 }
+    const viewerDesktop = (...files: Buffer[]) => {
+      const desktop = new ViewerDesktop(files)
+      desktop.windows = [CHAT_WINDOW, MAIN_WINDOW]
+      desktop.active = [CHAT_WINDOW]
+      return desktop
+    }
+    const save = (region: number[]) => toolUse('save_photo', { region }, null)
+    const keys = (desktop: FakeDesktop) => desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])
 
-    const client = new ScriptedClient([
-      // The 1920x1080 screen is shown at 1280x720, so this region is 480x270 screen pixels.
-      reply([
-        toolUse('save_photo', { region: [0, 0, 320, 180] }, null),
-        toolUse('save_photo', { region: [320, 180, 640, 360] }, null),
-      ]),
-      reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)]),
-    ])
-    const run = await new ComputerAgent(client, new FakeDesktop(), { pacer: pacer() }).run({ ...task(), savePhotos: 1 })
-    expect(run.photos.map((png) => [decodePng(png).width, decodePng(png).height])).toEqual([[480, 270]])
-    const [saved, refusedPhoto] = lastToolResults(client.requests[1]!)
-    expect((saved!.content as Anthropic.ContentBlockParam[]).map((b) => b.type)).toEqual(['text', 'image'])
-    expect(refusedPhoto!.is_error).toBe(true)
+    it("is offered only to tasks that save photos, keeps the app's own file and refuses past the limit", async () => {
+      const plain = new ScriptedClient([ok()])
+      expect((await new ComputerAgent(plain, new FakeDesktop(), { pacer: pacer() }).run(task())).photos).toEqual([])
+      expect(plain.requests[0]!.tools!.map((t) => ('name' in t ? t.name : t.type))).not.toContain('save_photo')
+
+      const original = Buffer.from('the original bytes of a 1170x2532 screenshot')
+      const desktop = viewerDesktop(original, Buffer.from('second'), Buffer.from('third'))
+      const client = new ScriptedClient([
+        reply([save([300, 200, 500, 400]), save([300, 420, 500, 600])]),
+        reply([save([300, 200, 500, 400])]),
+        ok(),
+      ])
+      const run = await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run({
+        ...task(),
+        savePhotos: 2,
+      })
+      expect(run.photos).toEqual([
+        { data: original, ext: 'png' },
+        { data: Buffer.from('second'), ext: 'png' },
+      ])
+      // The middle of the region, (400, 300) on the model's screenshot, on the real screen.
+      expect(desktop.calls.find((c) => c.op === 'click')!.args).toEqual([600, 450, 'left', 2, undefined])
+      expect(keys(desktop).slice(0, 4)).toEqual(['ctrl+s', 'ctrl+a', 'Return', 'Escape'])
+      // Each file is deleted as soon as it is read, before the next photo is saved.
+      expect(desktop.dirAtSave).toEqual([[], []])
+      const typed = desktop.calls.find((c) => c.op === 'typeText')!.args[0] as string
+      expect(typed).toMatch(/^Z:\\.*\\1$/)
+      // The file and its directory are gone once the task ends; the viewer and dialog are closed.
+      expect(existsSync(dirname(typed.slice(2).replaceAll('\\', '/')))).toBe(false)
+      expect(desktop.windows).toEqual([CHAT_WINDOW, MAIN_WINDOW])
+      const [saved, second] = lastToolResults(client.requests[1]!)
+      expect((saved!.content as Anthropic.ContentBlockParam[]).map((b) => b.type)).toEqual(['text', 'image'])
+      expect(second!.is_error).toBeUndefined()
+      expect(lastToolResults(client.requests[2]!)[0]!.is_error).toBe(true)
+    })
+
+    it("refuses, without any input, a region whose middle is not in a chat window's message history", async () => {
+      const desktop = viewerDesktop(Buffer.from('x'))
+      const client = new ScriptedClient([
+        // Header (screen y 45), message box (y 1035), and the main window beside the chat window (x 1500).
+        reply([save([300, 0, 500, 60])]),
+        reply([save([300, 680, 500, 700])]),
+        reply([save([950, 200, 1050, 400])]),
+        ok(),
+      ])
+      const run = await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run({
+        ...task(),
+        savePhotos: 5,
+      })
+      expect(run.photos).toEqual([])
+      expect([1, 2, 3].map((i) => lastToolResults(client.requests[i]!)[0]!.is_error)).toEqual([true, true, true])
+      expect(desktop.calls.filter((c) => ['click', 'key', 'typeText'].includes(c.op))).toEqual([])
+    })
+
+    it('presses nothing unless the viewer opens, and not Return once the dialog has lost focus', async () => {
+      for (const opens of ['nothing', 'profile'] as const) {
+        const other = viewerDesktop(Buffer.from('x'))
+        other.opens = opens
+        const first = new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()])
+        await new ComputerAgent(first, other, { pacer: pacer(), sleep: noSleep }).run({ ...task(), savePhotos: 1 })
+        expect(lastToolResults(first.requests[1]!)[0]!.is_error).toBe(true)
+        expect(keys(other)).toEqual([])
+      }
+
+      const unfocused = viewerDesktop(Buffer.from('x'))
+      unfocused.losesFocusAfterTyping = true
+      const second = new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()])
+      const run = await new ComputerAgent(second, unfocused, { pacer: pacer(), sleep: noSleep }).run({
+        ...task(),
+        savePhotos: 1,
+      })
+      expect(run.photos).toEqual([])
+      expect(lastToolResults(second.requests[1]!)[0]!.is_error).toBe(true)
+      expect(keys(unfocused)).not.toContain('Return')
+    })
   })
 })

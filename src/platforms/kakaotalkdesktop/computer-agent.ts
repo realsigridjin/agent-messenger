@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import type Anthropic from '@anthropic-ai/sdk'
 import type { z } from 'zod'
 
@@ -20,6 +24,7 @@ import {
   type ScaledScreenshot,
 } from './image'
 import { ActionPacer, realSleep, type Sleep } from './pacing'
+import { savePhotoFromViewer, type SavedPhoto } from './photo-save'
 import { KakaoDesktopError, type KakaoDesktopRunResult, type KakaoDesktopUsage } from './types'
 
 /**
@@ -73,10 +78,17 @@ export interface AgentTask<T> {
    */
   editWindow?: string
   /**
-   * Gives the task the save_photo tool, which keeps at most this many pictures cut from the screen at
-   * full resolution (`KakaoDesktopRunResult.photos`). It only reads the screen, so read-only tasks may use it.
+   * Gives the task the save_photo tool, which keeps at most this many photos (`KakaoDesktopRunResult.photos`), each
+   * the file KakaoTalk saves from its photo viewer (see `savePhotoFromViewer`). The model only names a region; the
+   * code's own inputs never reach a message box, so read-only tasks may use it.
    */
   savePhotos?: number
+}
+
+/** A task's save_photo budget and the directory its files pass through. */
+interface PhotoJob {
+  max: number
+  dir: string
 }
 
 interface InputPolicy {
@@ -157,6 +169,10 @@ const SEND_BUTTON_PX = 120
 /** Chat window: the header under the title bar, with the call and menu buttons at its right end. */
 const HEADER_PX = 110
 const HEADER_BUTTONS_PX = 160
+/** Chat window: the message box with its toolbar and Send button, above the bottom edge. */
+const COMPOSER_PX = 125
+/** Most bytes the photos of one task may hold, so the reply that carries them stays far below the pod's memory. */
+export const MAX_PHOTO_BYTES = 100 * 1024 * 1024
 
 /** Keys a read-only task may press in any window. */
 const NAVIGATION_KEYS = new Set(['Escape', 'Tab', 'Up', 'Down', 'Left', 'Right', 'Page_Up', 'Page_Down', 'Home', 'End'])
@@ -217,12 +233,9 @@ export class ComputerAgent {
 
   /** `region` [x0, y0, x1, y1] in pixels of the model's screenshot, cut from a fresh full-resolution capture. */
   private async cropRegion(action: string, region: unknown, scale: number): Promise<RgbaImage> {
-    const r = Array.isArray(region) ? region.map(Number) : []
-    if (r.length !== 4 || !r.every(Number.isFinite)) {
-      throw new KakaoDesktopError(`${action} needs region [x0, y0, x1, y1].`, 'action_failed')
-    }
+    const [x0, y0, x1, y1] = regionOf(action, region)
     const full = decodePng(await this.desktop.screenshot())
-    return crop(full, r[0]! / scale, r[1]! / scale, r[2]! / scale, r[3]! / scale)
+    return crop(full, x0 / scale, y0 / scale, x1 / scale, y1 / scale)
   }
 
   /** A PNG of `part` small enough to show the model. */
@@ -235,24 +248,60 @@ export class ComputerAgent {
     )
   }
 
-  /** save_photo: keeps the region at full resolution and shows the model what it kept, so it can save it again. */
+  /**
+   * save_photo: the middle of the region must lie in the message history of a chat window (below its header,
+   * above its message box); the photo there is saved through the app's viewer, and the model sees the viewer.
+   */
   private async savePhoto(
     call: Anthropic.ToolUseBlock,
     shot: ScaledScreenshot,
-    saved: Buffer[],
-    max: number,
+    saved: SavedPhoto[],
+    { max, dir }: PhotoJob,
   ): Promise<{ kind: 'photo'; text: string; png: Buffer }> {
     const input = (call.input ?? {}) as Record<string, unknown>
     this.opts.onAction?.(call.name, input)
     if (saved.length >= max) {
       throw new KakaoDesktopError(`save_photo keeps at most ${max} photos in this task.`, 'action_failed')
     }
-    const part = await this.cropRegion(call.name, input.region, shot.scale)
-    saved.push(encodePng(part))
+    if (saved.reduce((n, p) => n + p.data.length, 0) >= MAX_PHOTO_BYTES) {
+      throw new KakaoDesktopError(
+        `save_photo keeps at most ${MAX_PHOTO_BYTES / 2 ** 20} MiB of photos in this task; report the ones saved.`,
+        'action_failed',
+      )
+    }
+    const [x0, y0, x1, y1] = regionOf(call.name, input.region)
+    const at = toScreen([(x0 + x1) / 2, (y0 + y1) / 2], shot.scale, {
+      width: shot.screenWidth,
+      height: shot.screenHeight,
+    })
+    const chat = await this.desktop.windowAt(at[0], at[1])
+    if (
+      chat === null ||
+      isMainWindow(chat) ||
+      at[1] - chat.y < HEADER_PX ||
+      chat.y + chat.height - at[1] < COMPOSER_PX
+    ) {
+      throw new KakaoDesktopError(
+        'save_photo: the middle of that region is not in the message history of a chat window.',
+        'action_failed',
+      )
+    }
+    const { photo, shown } = await savePhotoFromViewer(
+      {
+        desktop: this.desktop,
+        sleep: this.sleep,
+        beforeAction: () => this.pacer.beforeAction(),
+        dir,
+        name: `${saved.length + 1}`,
+      },
+      chat,
+      at,
+    )
+    saved.push(photo)
     return {
       kind: 'photo',
-      text: `Saved as photo ${saved.length} (${part.width}x${part.height} px). This is what was saved:`,
-      png: this.forModel(part),
+      text: `Saved as photo ${saved.length}: the app's own ${photo.ext} file (${Math.ceil(photo.data.length / 1024)} KB). The viewer showed it as:`,
+      png: this.forModel(shown),
     }
   }
 
@@ -264,15 +313,23 @@ export class ComputerAgent {
       steps: 0,
       actions: 0,
     }
+    // Saved photos pass through this directory in the container's own /tmp and are deleted as they are read.
+    const photoJob =
+      task.savePhotos === undefined ? null : { max: task.savePhotos, dir: mkdtempSync(join(tmpdir(), 'kakao-photos-')) }
     try {
-      return await this.runTask(task, usage)
+      return await this.runTask(task, usage, photoJob)
     } finally {
+      if (photoJob !== null) rmSync(photoJob.dir, { recursive: true, force: true })
       // A task that failed still used these tokens.
       for (const k of Object.keys(usage) as (keyof KakaoDesktopUsage)[]) this.usage[k] += usage[k]
     }
   }
 
-  private async runTask<T>(task: AgentTask<T>, usage: KakaoDesktopUsage): Promise<KakaoDesktopRunResult<T>> {
+  private async runTask<T>(
+    task: AgentTask<T>,
+    usage: KakaoDesktopUsage,
+    photoJob: PhotoJob | null,
+  ): Promise<KakaoDesktopRunResult<T>> {
     const policy: InputPolicy = {
       readOnly: task.readOnly,
       openedBefore: task.readOnly && task.clickNewWindows ? new Set(await this.desktop.visibleWindowIds()) : null,
@@ -300,7 +357,7 @@ export class ComputerAgent {
     const photoTool: Anthropic.Tool = {
       name: PHOTO_TOOL_NAME,
       description:
-        'Saves the picture inside region [x0, y0, x1, y1] (pixels of the latest full screenshot) as one photo, cut from the screen at full resolution, and shows you the saved image. Returns the photo number to give in finish. It does not click or change anything.',
+        "Saves the one picture inside region [x0, y0, x1, y1] (pixels of the latest full screenshot) of a chat window: it opens the picture in KakaoTalk's photo viewer, saves the app's own file of it, closes the viewer and shows you the picture as the viewer showed it. Returns the photo number to give in finish. It types nothing into the chat and sends nothing.",
       strict: true,
       input_schema: {
         type: 'object',
@@ -309,12 +366,12 @@ export class ComputerAgent {
         additionalProperties: false,
       },
     }
-    const photos: Buffer[] = []
+    const photos: SavedPhoto[] = []
 
     const tools: Anthropic.ToolUnion[] = [
       { type: 'computer_toolset_20260801', cache_control: { type: 'ephemeral' } },
       finishTool,
-      ...(task.savePhotos === undefined ? [] : [photoTool]),
+      ...(photoJob === null ? [] : [photoTool]),
     ]
 
     const messages: Anthropic.MessageParam[] = [
@@ -394,8 +451,8 @@ export class ComputerAgent {
         }
         try {
           const out =
-            call.name === PHOTO_TOOL_NAME && !call.toolset_name && task.savePhotos !== undefined
-              ? await this.savePhoto(call, shot, photos, task.savePhotos)
+            call.name === PHOTO_TOOL_NAME && !call.toolset_name && photoJob !== null
+              ? await this.savePhoto(call, shot, photos, photoJob)
               : await this.execute(call, shot, policy)
           usage.actions++
           if (out.kind === 'photo') {
@@ -644,6 +701,15 @@ export class ComputerAgent {
     if (win !== null && (policy.typingIn === 'search' ? isMainWindow(win) : win.id === policy.editWindow)) return
     throw refused(`${what} only goes to ${field}, but the focused window is ${win ? `"${win.name}"` : 'unknown'}`)
   }
+}
+
+/** `region` [x0, y0, x1, y1] as four finite numbers. */
+function regionOf(action: string, region: unknown): [number, number, number, number] {
+  const r = Array.isArray(region) ? region.map(Number) : []
+  if (r.length !== 4 || !r.every(Number.isFinite)) {
+    throw new KakaoDesktopError(`${action} needs region [x0, y0, x1, y1].`, 'action_failed')
+  }
+  return [r[0]!, r[1]!, r[2]!, r[3]!]
 }
 
 function imageBlock(png: Buffer): Anthropic.ImageBlockParam {
