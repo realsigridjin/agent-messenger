@@ -25,7 +25,7 @@ import {
 } from './image'
 import { ActionPacer, realSleep, type Sleep } from './pacing'
 import { savePhotoFromViewer, type SavedPhoto } from './photo-save'
-import { KakaoDesktopError, type KakaoDesktopRunResult, type KakaoDesktopUsage } from './types'
+import { KakaoDesktopError, type KakaoDesktopRunResult, type KakaoDesktopUsage, type StepLimitDetails } from './types'
 
 /**
  * A small computer-use loop on the Messages API with the
@@ -39,6 +39,8 @@ import { KakaoDesktopError, type KakaoDesktopRunResult, type KakaoDesktopUsage }
 
 export const DEFAULT_MODEL = 'claude-haiku-5-5'
 export const DEFAULT_MAX_STEPS = 20
+/** How many of the last actions a `step_limit` error names. */
+const RECENT_ACTIONS = 8
 
 /** The slice of the SDK client the loop uses, so tests can pass a fake. */
 export interface MessagesClient {
@@ -393,6 +395,7 @@ export class ComputerAgent {
 
     const maxSteps = Math.max(this.maxSteps, task.maxSteps ?? 0)
     let nudges = 0
+    const recent: string[] = []
     while (usage.steps < maxSteps) {
       usage.steps++
       const response = await this.client.messages.create({
@@ -454,6 +457,8 @@ export class ComputerAgent {
           results.push(errorResult(call, 'Not executed: an earlier computer action in this turn failed.'))
           continue
         }
+        recent.push(call.name)
+        if (recent.length > RECENT_ACTIONS) recent.shift()
         try {
           const out =
             call.name === PHOTO_TOOL_NAME && !call.toolset_name && photoJob !== null
@@ -496,7 +501,43 @@ export class ComputerAgent {
       }
       messages.push({ role: 'user', content: results })
     }
-    throw new KakaoDesktopError(`No result after ${maxSteps} model steps.`, 'step_limit')
+    throw await this.stepLimitError(maxSteps, usage, recent)
+  }
+
+  /**
+   * The error for a task that used its whole step budget: the budget, the steps and actions used, the last
+   * actions and the windows on screen (a popup stuck over the chat would be listed), so the caller can tell a
+   * budget that is too small from a loop or a covered screen. Window titles and action names only, no chat content.
+   */
+  private async stepLimitError(
+    maxSteps: number,
+    usage: KakaoDesktopUsage,
+    recent: string[],
+  ): Promise<KakaoDesktopError> {
+    const windows: StepLimitDetails['windows'] = []
+    try {
+      for (const id of await this.desktop.visibleWindowIds()) {
+        const win = await this.desktop.window(id)
+        if (win) windows.push({ title: win.name, width: win.width, height: win.height })
+      }
+    } catch {
+      // Diagnostics only: the step limit is the error to report, not a failure to list windows.
+    }
+    return new KakaoDesktopError(
+      `No result after ${maxSteps} model steps (${usage.actions} actions, last: ${recent.join(', ') || 'none'}).`,
+      'step_limit',
+      {
+        suggestion:
+          'The task needed more steps than its budget: ask for fewer messages, or start the daemon with a higher --max-steps. A popup or dialog over the chat would be listed in details.windows.',
+        details: {
+          max_steps: maxSteps,
+          steps: usage.steps,
+          actions: usage.actions,
+          recent_actions: [...recent],
+          windows,
+        },
+      },
+    )
   }
 
   private async execute(

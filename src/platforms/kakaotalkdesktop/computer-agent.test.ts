@@ -8,6 +8,7 @@ import { z } from 'zod'
 import { ComputerAgent, type AgentTask } from './computer-agent'
 import { ActionPacer } from './pacing'
 import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse, ViewerDesktop } from './test-helpers'
+import { KakaoDesktopError } from './types'
 
 const pacer = () => new ActionPacer({ minActionGapMs: 0, jitterMs: 0 }, noSleep)
 
@@ -371,6 +372,36 @@ describe('ComputerAgent', () => {
     ).rejects.toMatchObject({ code: 'step_limit' })
     const nudge = client.requests[1]!.messages.at(-1)!.content as Anthropic.ContentBlockParam[]
     expect(nudge[0]).toMatchObject({ type: 'text' })
+  })
+
+  it('tells the caller the limit, the steps used, the last actions and the windows on screen at the step limit', async () => {
+    const popup = { id: '7', name: 'popup-title', x: 1500, y: 900, width: 380, height: 150 }
+    const desktop = new FakeDesktop()
+    desktop.windows = [popup, MAIN_WINDOW]
+    const client = new ScriptedClient([
+      reply([toolUse('screenshot', {})]),
+      reply([toolUse('scroll', { coordinate: [960, 540], scroll_direction: 'up', scroll_amount: 5 })]),
+      reply([toolUse('screenshot', {})]),
+    ])
+    const error = await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep, maxSteps: 3 })
+      .run(task())
+      .catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(KakaoDesktopError)
+    const { code, message, details, suggestion } = error as KakaoDesktopError
+    expect(code).toBe('step_limit')
+    expect(message).toContain('3 model steps')
+    expect(suggestion).toBeTruthy()
+    expect(details).toEqual({
+      max_steps: 3,
+      steps: 3,
+      actions: 3,
+      recent_actions: ['screenshot', 'scroll', 'screenshot'],
+      windows: [
+        { title: 'popup-title', width: 380, height: 150 },
+        { title: MAIN_WINDOW.name, width: MAIN_WINDOW.width, height: MAIN_WINDOW.height },
+      ],
+    })
+    expect((error as KakaoDesktopError).toJSON().details).toEqual(details)
   })
 
   it('passes assistant content back unchanged and accumulates usage', async () => {

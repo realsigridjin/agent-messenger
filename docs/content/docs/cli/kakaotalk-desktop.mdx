@@ -212,6 +212,8 @@ A successful `/chats`, `/messages`, `/photos`, `/send`, `/send-file` or `/group`
 
 A 409 is deliberately not a 5xx, which HTTP clients tend to retry on their own. The message may already be posted, so read the chat with `/messages` before sending again.
 
+A `step_limit` 502 adds `details` to the body: `max_steps`, the `steps` and `actions` used, the `recent_actions` (names only) and the `windows` on the screen (title and size), so a budget that is too small can be told from a popup covering the chat. A chat read gets 20 model steps plus one per message asked for with `limit`; `--max-steps` is the floor for every task.
+
 #### The inbox ledger
 
 `serve` keeps a ledger in `inbox.json` under `kakaotalk-desktop` in the config directory (`/data/agent-messenger/kakaotalk-desktop/inbox.json` in the image, mode 0600). Only `serve` writes it; the CLI commands don't. For each chat it holds the last list row, the last 500 messages with the time each was first seen (`seen_at`), and a cursor for how far the owner has been told. That lets a caller ask what is new since its last report without rereading chats.

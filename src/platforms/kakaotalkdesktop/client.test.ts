@@ -153,6 +153,22 @@ describe('KakaoTalkDesktopClient', () => {
     await expect(wrong.client.readChat(CHAT)).rejects.toMatchObject({ code: 'task_failed' })
   })
 
+  it('gives a read more model steps the more bubbles it must scroll through', async () => {
+    // mouse_move takes no screenshot, which keeps 25 steps fast.
+    const scrolling = () => Array.from({ length: 25 }, () => reply([toolUse('mouse_move', { coordinate: [10, 10] })]))
+    const read = finish({
+      found: true,
+      chat_title: CHAT,
+      is_self_chat: false,
+      messages: [{ sender: CHAT, text: '안녕하세요', time: null }],
+    })
+    // 26 steps: more than the default budget of 20, which is what cut a 40-bubble group read off.
+    const long = setup([...scrolling(), read])
+    expect(await long.client.readChat(CHAT, 40)).toMatchObject({ chat: CHAT })
+    const short = setup([...scrolling(), read])
+    await expect(short.client.readChat(CHAT, 1)).rejects.toMatchObject({ code: 'step_limit' })
+  })
+
   it("returns the app's files of the photos the model saved, by the numbers it reports, the last `limit` of them", async () => {
     const saving = reply([
       toolUse('save_photo', { region: [300, 200, 400, 300] }, null),
