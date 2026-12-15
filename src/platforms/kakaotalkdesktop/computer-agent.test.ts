@@ -574,11 +574,10 @@ describe('ComputerAgent', () => {
       const edge = viewerDesktop(original)
       edge.viewerTitle = '엄마 2026-12-09'
       edge.viewerX = 1919
-      const edgeRun = await new ComputerAgent(
-        new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()]),
-        edge,
-        { pacer: pacer(), sleep: noSleep },
-      ).run({ ...task(), savePhotos: 1 })
+      const edgeRun = await new ComputerAgent(new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()]), edge, {
+        pacer: pacer(),
+        sleep: noSleep,
+      }).run({ ...task(), savePhotos: 1 })
       expect(edgeRun.photos).toEqual([{ data: original, ext: 'png' }])
       expect(edge.calls.filter((c) => c.op === 'click')[1]!.args[0]).toBe(1919)
 
@@ -616,7 +615,10 @@ describe('ComputerAgent', () => {
         const bad = viewerDesktop(Buffer.from('x'))
         bad.viewerTitle = badTitle
         const c = new ScriptedClient([reply([save([300, 200, 500, 400])]), ok()])
-        const out = await new ComputerAgent(c, bad, { pacer: pacer(), sleep: noSleep }).run({ ...task(), savePhotos: 1 })
+        const out = await new ComputerAgent(c, bad, { pacer: pacer(), sleep: noSleep }).run({
+          ...task(),
+          savePhotos: 1,
+        })
         expect(out.photos).toEqual([])
         expect(lastToolResults(c.requests[1]!)[0]!.is_error).toBe(true)
         expect(keys(bad)).toEqual([])
