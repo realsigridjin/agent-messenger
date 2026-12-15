@@ -93,7 +93,7 @@ Errors are JSON with a `code` and often a `suggestion`.
 | `missing_binary` | an X tool is not installed | Run `doctor`; use the Docker image. |
 | `screenshot_failed` | the display can't be reached | Check `--display` and that Xvfb is running. |
 | `action_failed` | a UI action failed or a read-only task tried a refused action | Retry once; if it repeats, look at `screenshot`. |
-| `model_refused`, `model_error`, `step_limit` | the model declined, returned a malformed result, or ran out of steps | Retry once, or raise `--max-steps`. |
+| `model_refused`, `model_error`, `step_limit` | the model declined, returned a malformed result, or ran out of steps | Retry once, or raise `--max-steps`. For `step_limit`, the `details` in the error list the budget, the steps used, the last actions and the windows on screen. |
 | `task_failed` | wrong or unfocused chat, a message box that could not be emptied, a new group window that did not check out, not logged in | Check the chat name and look at the app over VNC. |
 | `not_found` | no chat or friend has the name, even without 님/씨 or as part of a longer name | Check the name with `chat list --query`. |
 | `ambiguous` | the name could mean several chats or friends | Ask the owner which of the listed names is meant. |

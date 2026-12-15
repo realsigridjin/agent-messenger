@@ -18,6 +18,20 @@ export type KakaoDesktopErrorCode =
   | 'invalid_option'
   | 'kakao_desktop_error'
 
+/**
+ * What a task had done and what the screen held when it ran out of steps. Never chat content: action names,
+ * counts and window titles only.
+ */
+export interface StepLimitDetails {
+  max_steps: number
+  steps: number
+  actions: number
+  /** Names of the last actions the model took, oldest first. */
+  recent_actions: string[]
+  /** Windows on the screen: a popup stuck over the chat shows up here. */
+  windows: { title: string; width: number; height: number }[]
+}
+
 export class KakaoDesktopError extends Error {
   code: KakaoDesktopErrorCode
   suggestion?: string
@@ -25,11 +39,13 @@ export class KakaoDesktopError extends Error {
   candidates?: string[]
   /** With `rate_limited` from the model provider: when model calls are served again. */
   resetAt?: Date
+  /** With `step_limit`: the budget, the steps used and the screen at the end. */
+  details?: StepLimitDetails
 
   constructor(
     message: string,
     code: KakaoDesktopErrorCode = 'kakao_desktop_error',
-    extra?: { suggestion?: string; candidates?: string[]; resetAt?: Date },
+    extra?: { suggestion?: string; candidates?: string[]; resetAt?: Date; details?: StepLimitDetails },
   ) {
     super(message)
     this.name = 'KakaoDesktopError'
@@ -37,6 +53,7 @@ export class KakaoDesktopError extends Error {
     this.suggestion = extra?.suggestion
     this.candidates = extra?.candidates
     this.resetAt = extra?.resetAt
+    this.details = extra?.details
   }
 
   toJSON(): {
@@ -45,6 +62,7 @@ export class KakaoDesktopError extends Error {
     suggestion?: string
     candidates?: string[]
     resetAt?: string
+    details?: StepLimitDetails
   } {
     return {
       error: this.message,
@@ -52,6 +70,7 @@ export class KakaoDesktopError extends Error {
       ...(this.suggestion ? { suggestion: this.suggestion } : {}),
       ...(this.candidates ? { candidates: this.candidates } : {}),
       ...(this.resetAt ? { resetAt: this.resetAt.toISOString() } : {}),
+      ...(this.details ? { details: this.details } : {}),
     }
   }
 }

@@ -5,7 +5,7 @@ import { basename, join } from 'node:path'
 import { z } from 'zod'
 
 import { checkAttachment, type KakaoDesktopAttachment } from './attachment'
-import { isMainWindow, type AgentTask, type ComputerAgent } from './computer-agent'
+import { DEFAULT_MAX_STEPS, isMainWindow, type AgentTask, type ComputerAgent } from './computer-agent'
 import type { DesktopController, DesktopWindow } from './controller'
 import { closeWindow, openGroup, parseMembers, type GroupDriver } from './group'
 import { framePoint } from './image'
@@ -275,6 +275,9 @@ export class KakaoTalkDesktopClient {
         }),
         readOnly: true,
         clickNewWindows: typeof want !== 'string',
+        // Opening the chat takes the default budget; each bubble asked for adds a step, an upper bound since a
+        // screen holds several. A fixed budget cut off a 40-bubble group read (502 step_limit).
+        maxSteps: DEFAULT_MAX_STEPS + limit,
       })),
     )
     if (!isRequestedChat(target, result, result.chat_title)) {
