@@ -21,7 +21,11 @@ beforeEach(() => {
   stderr = []
   exitSpy = spyOn(process, 'exit').mockImplementation((() => undefined) as never)
   sendSpy = spyOn(KakaoTalkDesktopClient.prototype, 'sendMessage')
-  readSpy = spyOn(KakaoTalkDesktopClient.prototype, 'readChat').mockResolvedValue({ chat: '드레스샵', messages: [] })
+  readSpy = spyOn(KakaoTalkDesktopClient.prototype, 'readChat').mockResolvedValue({
+    chat: '드레스샵',
+    complete: true,
+    messages: [],
+  })
   spyOn(console, 'log').mockImplementation((line: string) => {
     stdout.push(line)
   })

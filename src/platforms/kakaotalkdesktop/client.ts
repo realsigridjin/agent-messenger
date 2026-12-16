@@ -16,10 +16,11 @@ import { realSleep, SendLimiter, type ActionPacer, type Sleep } from './pacing'
 import {
   composerParser,
   composerSchema,
-  messageParser,
   messageSchema,
   pointParser,
   pointSchema,
+  readMessageParser,
+  readMessageSchema,
   RECENT_BUBBLES,
   type ComposerView,
 } from './schemas'
@@ -111,6 +112,14 @@ const foundSchema = {
   type: 'boolean',
   description: 'false only when no chat or friend has exactly the requested name and nothing was opened.',
 }
+
+const chatReadParser = z.object({
+  found: z.boolean(),
+  chat_title: z.string(),
+  is_self_chat: z.boolean(),
+  complete: z.boolean().optional(),
+  messages: z.array(readMessageParser),
+})
 
 function openStep(chat: ChatTarget): string {
   return typeof chat !== 'string'
@@ -251,28 +260,33 @@ export class KakaoTalkDesktopClient {
     return [...result.chats, ...result.friends]
   }
 
-  /** Last messages of one chat. Opening the chat marks it read, as it would for a person. */
+  /**
+   * Last messages of one chat. Opening the chat marks it read, as it would for a person. The newest bubbles come
+   * first: a read that cannot get as far up as asked (a bubble taller than the chat window in the way, too few
+   * steps) still returns the bubbles it read, with `complete` false, rather than failing and losing the new ones.
+   */
   async readChat(chat: ChatTarget, limit = 20): Promise<KakaoDesktopChatRead> {
-    const { result, target } = await this.lock.withLock(() =>
-      this.openChat(chat, (want) => ({
-        instruction: `${openStep(want)} Read the last ${limit} message bubbles, oldest first, scrolling up in the chat window if needed. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count.`,
+    const { result, target, succeeded } = await this.lock.withLock(() =>
+      this.openChat<z.infer<typeof chatReadParser>>(chat, (want) => ({
+        instruction: `${openStep(want)} Read the last ${limit} message bubbles. The chat opens at its newest bubble: write down the bubbles the window shows first, then scroll up for older ones until you have ${limit} bubbles or reach the start of the chat; report them oldest first. A bubble taller than the chat window cannot be seen whole: report the part you see with truncated true, and go on above it only if you can see the bubbles there, without scrolling back and forth over it. If you cannot get as far up as ${limit} bubbles (a tall bubble is in the way, nothing older loads, or you are running out of steps), finish with success true, the bubbles you did read and complete false; a chat with fewer than ${limit} bubbles read to its start is complete. Never finish with success false because older bubbles could not be read. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count.`,
         resultSchema: {
           type: 'object',
           properties: {
             found: foundSchema,
             chat_title: { type: 'string' },
             is_self_chat: { type: 'boolean' },
-            messages: { type: 'array', items: messageSchema },
+            complete: {
+              type: 'boolean',
+              description: `true when messages holds the last ${limit} bubbles or the whole chat; false when older bubbles you were asked for are missing.`,
+            },
+            messages: { type: 'array', items: readMessageSchema },
           },
-          required: ['found', 'chat_title', 'is_self_chat', 'messages'],
+          required: ['found', 'chat_title', 'is_self_chat', 'complete', 'messages'],
           additionalProperties: false,
         },
-        resultParser: z.object({
-          found: z.boolean(),
-          chat_title: z.string(),
-          is_self_chat: z.boolean(),
-          messages: z.array(messageParser),
-        }),
+        resultParser: chatReadParser,
+        // A finish that calls the read a failure still carries the bubbles it read.
+        partial: (r) => r.found && r.messages.length > 0,
         readOnly: true,
         clickNewWindows: typeof want !== 'string',
         // Opening the chat takes the default budget; each bubble asked for adds a step, an upper bound since a
@@ -286,7 +300,10 @@ export class KakaoTalkDesktopClient {
     return {
       chat: typeof target === 'string' ? target : result.chat_title,
       ...requestedOf(chat),
-      messages: result.messages.slice(-limit),
+      complete: succeeded && result.complete !== false,
+      messages: result.messages
+        .slice(-limit)
+        .map(({ truncated, ...m }): KakaoDesktopMessage => (truncated ? { ...m, truncated: true } : m)),
     }
   }
 

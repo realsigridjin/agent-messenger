@@ -82,7 +82,7 @@ When the Anthropic subscription is rate limited, commands fail at once with `rat
 
 ## Output Format
 
-JSON by default; `--pretty` indents. Chat rows are `{name, last_message, time, unread, kind}` with `kind` one of `personal`, `group`, `channel`, `self`. Messages are `{sender, text, time}`, with `sender: "me"` for your own bubbles. `message list` returns `{chat, requested?, messages}`. A send returns `{chat, requested?, text, sent, observed, unconfirmed?}`. `chat create` returns `{chat, members, requested, dry_run, text, sent, observed, unconfirmed?}`.
+JSON by default; `--pretty` indents. Chat rows are `{name, last_message, time, unread, kind}` with `kind` one of `personal`, `group`, `channel`, `self`. Messages are `{sender, text, time}`, with `sender: "me"` for your own bubbles, plus `truncated: true` on a bubble taller than the chat window (only the visible part is in `text`). `message list` returns `{chat, requested?, complete, messages}`: the newest bubbles come first, and `complete: false` means it could not get as far up as `--limit` and older bubbles are missing, so say so instead of presenting `messages` as the whole history. A send returns `{chat, requested?, text, sent, observed, unconfirmed?}`. `chat create` returns `{chat, members, requested, dry_run, text, sent, observed, unconfirmed?}`.
 
 ## Error Handling
 

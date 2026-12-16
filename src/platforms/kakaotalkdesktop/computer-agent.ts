@@ -89,6 +89,13 @@ export interface AgentTask<T> {
    * Raises the step limit for this task when the agent's default is smaller (e.g. saving up to 20 photos one by one).
    */
   maxSteps?: number
+  /**
+   * For a task whose answer is still worth having when incomplete, such as a chat read that got only as far up as it could:
+   * a finish with `success: false` whose result this accepts is returned (`KakaoDesktopRunResult.succeeded` false)
+   * instead of thrown as `task_failed`, and the model is told on its last step to finish with what it has instead of
+   * running out of steps with nothing to show. A result it rejects, such as an empty one, still fails the task.
+   */
+  partial?: (result: T) => boolean
 }
 
 /** A task's save_photo budget and the directory its files pass through. */
@@ -136,6 +143,10 @@ const SYSTEM_PROMPT = `You operate the official KakaoTalk desktop app (Windows b
 - In read-only tasks, clicks inside a chat window are refused except on its title bar, and typing only works in the main window's search field right after you click inside the field itself (not the magnifier icon above it), or in the one window a task names right after you click in it, until a key such as Tab or Down moves focus. Clicks on the main window's title bar, its right edge (except the search field's clear button) and the bottom of its left rail are refused too. Scroll a chat with the mouse wheel and close it with Escape or its X button. Right-click, drag, held keys and modifier keys are refused.
 - Escape is refused while the main window is in front: there it hides KakaoTalk. Close popups and clear the search field with their X buttons.
 - When you have the answer, call the finish tool once. If the task cannot be done (not logged in, chat not found, a dialog you do not understand), call finish with success=false and say why in note.`
+
+/** Added to the request of the last step of a task that accepts a partial answer. */
+const LAST_STEP_NOTE =
+  'This is your last step: call finish now with what you have so far, with success false if it is incomplete. Do not act again.'
 
 const FINISH_TOOL_NAME = 'finish'
 const PHOTO_TOOL_NAME = 'save_photo'
@@ -398,6 +409,10 @@ export class ComputerAgent {
     const recent: string[] = []
     while (usage.steps < maxSteps) {
       usage.steps++
+      if (task.partial && usage.steps === maxSteps) {
+        const last = messages[messages.length - 1]!
+        ;(last.content as Anthropic.ContentBlockParam[]).push({ type: 'text', text: LAST_STEP_NOTE })
+      }
       const response = await this.client.messages.create({
         model: this.model,
         max_tokens: 8000,
@@ -447,7 +462,7 @@ export class ComputerAgent {
             continue
           }
           return {
-            result: parseFinish(call.input, task.resultParser),
+            ...parseFinish(call.input, task),
             usage,
             frame: { scale: shot.scale, screenWidth: shot.screenWidth, screenHeight: shot.screenHeight },
             photos,
@@ -772,17 +787,18 @@ function errorResult(call: Anthropic.ToolUseBlock, message: string): Anthropic.T
   }
 }
 
-function parseFinish<T>(input: unknown, parser: z.ZodType<T>): T {
+function parseFinish<T>(input: unknown, task: AgentTask<T>): { result: T; succeeded: boolean } {
   const raw = (input ?? {}) as { success?: unknown; note?: unknown; result?: unknown }
-  if (raw.success !== true) {
+  const succeeded = raw.success === true
+  const parsed = task.resultParser.safeParse(raw.result)
+  if (!succeeded && !(parsed.success && task.partial?.(parsed.data))) {
     throw new KakaoDesktopError(
       `Task not completed: ${typeof raw.note === 'string' && raw.note ? raw.note : 'no reason given'}`,
       'task_failed',
     )
   }
-  const parsed = parser.safeParse(raw.result)
   if (!parsed.success) {
     throw new KakaoDesktopError(`The model returned a malformed result: ${parsed.error.message}`, 'model_error')
   }
-  return parsed.data
+  return { result: parsed.data, succeeded }
 }
