@@ -97,6 +97,8 @@ export interface KakaoDesktopMessage {
   sender: string
   text: string
   time: string | null
+  /** Only on a bubble taller than the chat window, which cannot be seen whole: `text` is the part that was visible. */
+  truncated?: true
 }
 
 /** The last messages of one chat, and the chat they came from. */
@@ -105,6 +107,11 @@ export interface KakaoDesktopChatRead {
   chat: string
   /** The chat name as given; absent for your own chat. */
   requested?: string
+  /**
+   * False when the read could not get as far up as asked, such as a bubble taller than the chat window in the way
+   * or too few steps: `messages` then holds the newest bubbles that were read, and older ones are missing.
+   */
+  complete: boolean
   messages: KakaoDesktopMessage[]
 }
 
@@ -221,6 +228,8 @@ export interface KakaoDesktopFrame {
 
 export interface KakaoDesktopRunResult<T> {
   result: T
+  /** False when the model finished with `success: false` and the task accepted its result as partial (`AgentTask.partial`). */
+  succeeded: boolean
   usage: KakaoDesktopUsage
   frame: KakaoDesktopFrame
   /** Photos the task saved with save_photo, in order: photo n is `photos[n - 1]`. Empty unless the task saves photos. */

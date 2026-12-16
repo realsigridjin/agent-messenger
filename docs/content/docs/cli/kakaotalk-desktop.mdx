@@ -176,11 +176,12 @@ A row is `{"name": "스터디 모임", "last_message": "내일 7시에 만나요
   "gap": false,
   "chat": "민지",
   "requested": "민지",
+  "complete": true,
   "usage": {}
 }
 ```
 
-`data` is what was read, oldest first, with `sender: "me"` for your own bubbles. `chat` is the chat that was read and `requested` the name you gave; they differ when the name was [resolved](#how-it-works), and the ledger is kept under `chat`. `new`, `unreported` and `gap` sit beside `data`, not inside it. `new` is what this read added to the ledger. `unreported` is every stored message after the last `/ack`, oldest first, so it can include earlier reads. `gap` is explained under [the inbox ledger](#the-inbox-ledger). With `self: true` the response is only `{"data": …, "chat": …, "usage": {…}}`, with your profile name as `chat`, because your own chat has no ledger.
+`data` is what was read, oldest first, with `sender: "me"` for your own bubbles. The read starts at the newest bubble, so a read that cannot get as far up as `limit` still returns the newest ones instead of failing: `complete: false` then says older bubbles you asked for are missing (a bubble taller than the chat window in the way, too few steps), and a bubble taller than the window, which cannot be seen whole, comes with `truncated: true` and only the part that was visible as its `text`. Check `complete` before treating `data` as the whole stretch of history, and `gap` for whether it joined the ledger; a truncated bubble is stored in the ledger as read, so a later full read of that message is stored again. `chat` is the chat that was read and `requested` the name you gave; they differ when the name was [resolved](#how-it-works), and the ledger is kept under `chat`. `new`, `unreported` and `gap` sit beside `data`, not inside it. `new` is what this read added to the ledger. `unreported` is every stored message after the last `/ack`, oldest first, so it can include earlier reads. `gap` is explained under [the inbox ledger](#the-inbox-ledger). With `self: true` the response is only `{"data": …, "chat": …, "complete": …, "usage": {…}}`, with your profile name as `chat`, because your own chat has no ledger.
 
 **`POST /photos`** with `chat` or `self: true` (exactly one) and `limit` (default 10, cut to 20) opens the chat like `/messages`, which marks it read, and returns its last photos, oldest first: `{"data": [{"sender", "time", "mime_type": "image/png", "data_base64"}, …], "chat", "requested", "usage": {…}}`. The model finds the photos, scrolling up as needed, and saves each with a `save_photo` tool that only reads the screen: it cuts the picture out of a fresh full-resolution capture and shows the model what it saved, so the model can cut it again when it missed part of it. A photo is therefore the picture as the chat window shows it (a bubble-sized preview, each tile of a grid on its own), not the original file. `sender` is `me` for your own photos, and `time` is the time shown, with a date when the model saw a date line above it. Nothing goes into the ledger, and the photos are not written to disk or logged on the server.
 
@@ -212,7 +213,7 @@ A successful `/chats`, `/messages`, `/photos`, `/send`, `/send-file` or `/group`
 
 A 409 is deliberately not a 5xx, which HTTP clients tend to retry on their own. The message may already be posted, so read the chat with `/messages` before sending again.
 
-A `step_limit` 502 adds `details` to the body: `max_steps`, the `steps` and `actions` used, the `recent_actions` (names only) and the `windows` on the screen (title and size), so a budget that is too small can be told from a popup covering the chat. A chat read gets 20 model steps plus one per message asked for with `limit`; `--max-steps` is the floor for every task.
+A `step_limit` 502 adds `details` to the body: `max_steps`, the `steps` and `actions` used, the `recent_actions` (names only) and the `windows` on the screen (title and size), so a budget that is too small can be told from a popup covering the chat. A chat read gets 20 model steps plus one per message asked for with `limit`; `--max-steps` is the floor for every task. On its last step a chat read is told to finish with what it has, so running low on steps gives a `complete: false` read rather than this error.
 
 #### The inbox ledger
 

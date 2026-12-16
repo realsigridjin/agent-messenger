@@ -153,6 +153,79 @@ describe('KakaoTalkDesktopClient', () => {
     await expect(wrong.client.readChat(CHAT)).rejects.toMatchObject({ code: 'task_failed' })
   })
 
+  describe('a read that cannot reach as far up as asked', () => {
+    const read = (extra: Record<string, unknown>) => ({
+      found: true,
+      chat_title: CHAT,
+      is_self_chat: false,
+      messages: [
+        { sender: CHAT, text: '안녕하세요', time: null },
+        { sender: CHAT, text: '새 메시지', time: null },
+      ],
+      ...extra,
+    })
+    const giveUp = (result: unknown) =>
+      reply([toolUse('finish', { success: false, note: 'a bubble is taller than the window', result }, null)])
+
+    it('returns the bubbles it did read, marked incomplete, when the model gives up on the older ones', async () => {
+      const { client } = setup([giveUp(read({ complete: false }))])
+      expect(await client.readChat(CHAT, 50)).toEqual({
+        chat: CHAT,
+        requested: CHAT,
+        complete: false,
+        messages: [
+          { sender: CHAT, text: '안녕하세요', time: null },
+          { sender: CHAT, text: '새 메시지', time: null },
+        ],
+      })
+    })
+
+    it('never reports a read the model called a failure as complete', async () => {
+      const { client } = setup([giveUp(read({ complete: true }))])
+      expect(await client.readChat(CHAT, 50)).toMatchObject({ complete: false })
+    })
+
+    it('marks a bubble taller than the chat window as truncated and still returns the rest', async () => {
+      const { client } = setup([
+        finish(
+          read({
+            complete: false,
+            messages: [
+              { sender: CHAT, text: '아주 긴 글의 앞부분', time: null, truncated: true },
+              { sender: CHAT, text: '새 메시지', time: null, truncated: false },
+            ],
+          }),
+        ),
+      ])
+      const { messages, complete } = await client.readChat(CHAT, 50)
+      expect(complete).toBe(false)
+      expect(messages).toEqual([
+        { sender: CHAT, text: '아주 긴 글의 앞부분', time: null, truncated: true },
+        { sender: CHAT, text: '새 메시지', time: null },
+      ])
+    })
+
+    it('is complete when the model read everything it was asked for', async () => {
+      const { client } = setup([finish(read({ complete: true }))])
+      expect(await client.readChat(CHAT)).toMatchObject({ complete: true })
+    })
+
+    it('still fails a read the model gave up on without any bubble to return', async () => {
+      const { client } = setup([giveUp(read({ complete: false, messages: [] }))])
+      await expect(client.readChat(CHAT)).rejects.toMatchObject({ code: 'task_failed' })
+    })
+
+    it('finishes on its last step instead of running out of steps with the bubbles it already read', async () => {
+      // 20 + 1 = 21 steps: the 21st is the last, where the model is told to finish with what it has.
+      const scrolling = Array.from({ length: 20 }, () => reply([toolUse('mouse_move', { coordinate: [10, 10] })]))
+      const { client, api } = setup([...scrolling, finish(read({ complete: false }))])
+      expect(await client.readChat(CHAT, 1)).toMatchObject({ complete: false, messages: [{ text: '새 메시지' }] })
+      const lastRequest = api.requests[api.requests.length - 1]!
+      const lastMessage = lastRequest.messages[lastRequest.messages.length - 1]!.content as { type: string }[]
+      expect(lastMessage.some((b) => b.type === 'text')).toBe(true)
+    })
+  })
+
   it('gives a read more model steps the more bubbles it must scroll through', async () => {
     // mouse_move takes no screenshot, which keeps 25 steps fast.
     const scrolling = () => Array.from({ length: 25 }, () => reply([toolUse('mouse_move', { coordinate: [10, 10] })]))
@@ -233,7 +306,12 @@ describe('KakaoTalkDesktopClient', () => {
     it('takes the one chat or friend whose name contains the given name', async () => {
       // A friend with a 1:1 chat shows up in both tabs under one name.
       const { client, api } = setup([readMissing, searched(['홍길동'], ['홍길동']), readAs('홍길동')])
-      expect(await client.readChat('길동 씨')).toEqual({ chat: '홍길동', requested: '길동 씨', messages: [] })
+      expect(await client.readChat('길동 씨')).toEqual({
+        chat: '홍길동',
+        requested: '길동 씨',
+        complete: true,
+        messages: [],
+      })
       expect(instruction(api, 2)).toContain('Open the chat named \\"홍길동\\"')
     })
 
@@ -256,7 +334,12 @@ describe('KakaoTalkDesktopClient', () => {
 
     it('opens a name that really ends in an honorific as written, without searching', async () => {
       const { client, api } = setup([readAs('선생님')])
-      expect(await client.readChat('선생님')).toEqual({ chat: '선생님', requested: '선생님', messages: [] })
+      expect(await client.readChat('선생님')).toEqual({
+        chat: '선생님',
+        requested: '선생님',
+        complete: true,
+        messages: [],
+      })
       expect(api.requests).toHaveLength(1)
       expect(instruction(api, 0)).toContain('Open the chat named \\"선생님\\"')
     })
@@ -264,7 +347,7 @@ describe('KakaoTalkDesktopClient', () => {
 
   it('reads 나와의 채팅 only when the model verified the self chat', async () => {
     const self = setup([finish({ found: true, chat_title: PROFILE, is_self_chat: true, messages: [] })])
-    expect(await self.client.readChat(SELF_CHAT)).toEqual({ chat: PROFILE, messages: [] })
+    expect(await self.client.readChat(SELF_CHAT)).toEqual({ chat: PROFILE, complete: true, messages: [] })
     const other = setup([finish({ found: true, chat_title: PROFILE, is_self_chat: false, messages: [] })])
     await expect(other.client.readChat(SELF_CHAT)).rejects.toMatchObject({ code: 'task_failed' })
   })

@@ -25,6 +25,22 @@ export const messageSchema = {
 
 export const messageParser = z.object({ sender: z.string(), text: z.string(), time: z.string().nullable() })
 
+/** A bubble of a chat read: the one `messageSchema` describes, and whether it is taller than the chat window. */
+export const readMessageSchema = {
+  ...messageSchema,
+  properties: {
+    ...messageSchema.properties,
+    truncated: {
+      type: 'boolean',
+      description:
+        'true when the bubble is taller than the chat window, so it cannot be seen whole and `text` is only the part that fits; otherwise false.',
+    },
+  },
+  required: [...messageSchema.required, 'truncated'],
+}
+
+export const readMessageParser = messageParser.extend({ truncated: z.boolean().optional() })
+
 /** Bubbles read before and after a send, to tell a new bubble from an old identical one. */
 export const RECENT_BUBBLES = 3
 

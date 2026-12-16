@@ -100,6 +100,7 @@ function fakeClient(log: string[], delay = 0) {
       return {
         chat: resolved,
         ...requested(target),
+        complete: true,
         messages: [
           { sender: 'me', text: 'hi', time: null },
           { sender: resolved, text: 'reply', time: 'PM 3:50' },

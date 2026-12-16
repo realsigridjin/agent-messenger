@@ -626,3 +626,55 @@ describe('ComputerAgent', () => {
     })
   })
 })
+
+describe('ComputerAgent with a task that accepts a partial answer', () => {
+  const partial = (): AgentTask<{ value: string }> => ({ ...task(), partial: (r) => r.value !== '' })
+  const giveUp = (value: string) =>
+    reply([toolUse('finish', { success: false, note: 'could not go on', result: { value } }, null)])
+
+  it('returns the result of a failed finish that the task accepts, and says the task did not succeed', async () => {
+    const agent = new ComputerAgent(new ScriptedClient([giveUp('half')]), new FakeDesktop(), {
+      pacer: pacer(),
+      sleep: noSleep,
+    })
+    expect(await agent.run(partial())).toMatchObject({ result: { value: 'half' }, succeeded: false })
+  })
+
+  it('reports a finish with success true as succeeded', async () => {
+    const client = new ScriptedClient([
+      reply([toolUse('finish', { success: true, note: '', result: { value: 'x' } }, null)]),
+    ])
+    const agent = new ComputerAgent(client, new FakeDesktop(), { pacer: pacer(), sleep: noSleep })
+    expect(await agent.run(partial())).toMatchObject({ result: { value: 'x' }, succeeded: true })
+  })
+
+  it('still throws task_failed for a failed finish the task does not accept', async () => {
+    const agent = new ComputerAgent(new ScriptedClient([giveUp('')]), new FakeDesktop(), {
+      pacer: pacer(),
+      sleep: noSleep,
+    })
+    await expect(agent.run(partial())).rejects.toMatchObject({ code: 'task_failed' })
+  })
+
+  it('throws task_failed for a failed finish when the task takes no partial answer', async () => {
+    const agent = new ComputerAgent(new ScriptedClient([giveUp('half')]), new FakeDesktop(), {
+      pacer: pacer(),
+      sleep: noSleep,
+    })
+    await expect(agent.run(task())).rejects.toMatchObject({ code: 'task_failed' })
+  })
+
+  it('adds a note to the request of the last step, and only for a task that takes a partial answer', async () => {
+    const lastStepBlocks = async (t: AgentTask<{ value: string }>) => {
+      const client = new ScriptedClient([
+        reply([toolUse('screenshot', {})]),
+        reply([toolUse('finish', { success: true, note: '', result: { value: 'x' } }, null)]),
+      ])
+      await new ComputerAgent(client, new FakeDesktop(), { pacer: pacer(), sleep: noSleep, maxSteps: 2 }).run(t)
+      const last = client.requests[1]!.messages.at(-1)!.content as Anthropic.ContentBlockParam[]
+      return last.filter((b) => b.type === 'text')
+    }
+    expect(await lastStepBlocks(partial())).toHaveLength(1)
+    expect(await lastStepBlocks(task())).toHaveLength(0)
+  })
+})
