@@ -7,9 +7,9 @@ import { handleError } from '@/shared/utils/error-handler'
 import { formatOutput } from '@/shared/utils/output'
 import { warn } from '@/shared/utils/stderr'
 
-import { SELF_CHAT, type ChatTarget } from '../client'
+import { GOAL_READ_CAP, SELF_CHAT, type ChatTarget } from '../client'
 import { KakaoDesktopError } from '../types'
-import { createClient, parsePositiveInt, withUsage, type CommonOptions } from './shared'
+import { createClient, parseGoal, parsePositiveInt, withUsage, type CommonOptions } from './shared'
 
 /** `--self` is your own chat (나와의 채팅); a chat argument is always a chat or friend name (see readChat). */
 function targetOf(chat: string | undefined, self: boolean | undefined): ChatTarget {
@@ -20,12 +20,16 @@ function targetOf(chat: string | undefined, self: boolean | undefined): ChatTarg
 
 type TargetOptions = CommonOptions & { self?: boolean }
 
-async function listAction(chat: string | undefined, options: TargetOptions & { limit?: string }): Promise<void> {
+async function listAction(
+  chat: string | undefined,
+  options: TargetOptions & { limit?: string; goal?: string },
+): Promise<void> {
   try {
     const target = targetOf(chat, options.self)
-    const limit = parsePositiveInt(options.limit, 20, '--limit')
+    const goal = parseGoal(options.goal)
+    const limit = parsePositiveInt(options.limit, goal === undefined ? 20 : GOAL_READ_CAP, '--limit')
     const client = createClient(options)
-    const read = await client.readChat(target, limit)
+    const read = await client.readChat(target, goal === undefined ? { limit } : { limit, goal })
     console.log(formatOutput(withUsage(client, read, options.verbose), options.pretty))
     process.exit(0)
   } catch (error) {
@@ -109,7 +113,11 @@ export const messageCommand = new Command('message')
         .description('Read the last messages of a chat (opens it, so it is marked read): list <chat> or list --self')
         .argument('[chat]', 'chat name as shown in KakaoTalk, taken literally')
         .option('--self', 'your own chat (나와의 채팅) instead of a named chat')
-        .option('--limit <n>', 'max messages', '20'),
+        .option('--limit <n>', 'max messages (default 20, or 200 with --goal)')
+        .option(
+          '--goal <text>',
+          'what you need to know, on one line: the model reads up as far as that takes, up to --limit',
+        ),
     ).action(listAction),
   )
   .addCommand(

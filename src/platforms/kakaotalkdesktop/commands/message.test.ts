@@ -78,8 +78,28 @@ it('list: rejects a non-numeric --limit before reading anything', async () => {
 
 it('list: reads the chat with the given limit', async () => {
   await run('list', '드레스샵', '--limit', '5')
-  expect(readSpy).toHaveBeenCalledWith('드레스샵', 5)
+  expect(readSpy).toHaveBeenCalledWith('드레스샵', { limit: 5 })
   expect(exitSpy).toHaveBeenCalledWith(0)
+})
+
+it('list: reads up to 200 bubbles with a goal unless --limit says less', async () => {
+  await run('list', '드레스샵', '--goal', '견적 금액')
+  expect(readSpy).toHaveBeenLastCalledWith('드레스샵', { limit: 200, goal: '견적 금액' })
+  await run('list', '드레스샵', '--goal', '견적 금액', '--limit', '30')
+  expect(readSpy).toHaveBeenLastCalledWith('드레스샵', { limit: 30, goal: '견적 금액' })
+})
+
+it('list: reads 20 bubbles without a goal', async () => {
+  await run('list', '드레스샵')
+  expect(readSpy).toHaveBeenCalledWith('드레스샵', { limit: 20 })
+})
+
+it('list: refuses a goal that is empty or on several lines before reading anything', async () => {
+  for (const goal of ['  ', 'a\nb']) {
+    await run('list', '드레스샵', '--goal', goal)
+  }
+  expect(readSpy).not.toHaveBeenCalled()
+  expect(stderr.join('')).toContain('invalid_option')
 })
 
 it('send: a chat argument is a chat name, even one that reads like the self chat', async () => {
@@ -138,5 +158,5 @@ it('send-file: a missing file is an invalid option, before the client is used', 
 
 it('list: --self reads your own chat', async () => {
   await run('list', '--self')
-  expect(readSpy).toHaveBeenCalledWith(SELF_CHAT, 20)
+  expect(readSpy).toHaveBeenCalledWith(SELF_CHAT, { limit: 20 })
 })

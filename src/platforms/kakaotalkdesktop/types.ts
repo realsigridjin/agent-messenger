@@ -101,6 +101,10 @@ export interface KakaoDesktopMessage {
   truncated?: true
 }
 
+/** Why a read with a goal stopped, as the reading model reports it. */
+export const READ_STOPS = ['goal_answered', 'start_of_chat', 'cap_reached', 'blocked'] as const
+export type KakaoDesktopReadStop = (typeof READ_STOPS)[number]
+
 /** The last messages of one chat, and the chat they came from. */
 export interface KakaoDesktopChatRead {
   /** The chat that was read: the name it resolved to, or the profile name for your own chat. */
@@ -112,6 +116,13 @@ export interface KakaoDesktopChatRead {
    * or too few steps: `messages` then holds the newest bubbles that were read, and older ones are missing.
    */
   complete: boolean
+  /**
+   * Only on a read with a goal: why the model stopped scrolling up. `complete` is true only for `goal_answered` and
+   * `start_of_chat`; `cap_reached` and `blocked` leave older bubbles unread, so "not found" proves nothing.
+   */
+  stopped_because?: KakaoDesktopReadStop
+  /** Only on a read with a goal: how many bubbles `messages` holds. */
+  bubbles_read?: number
   messages: KakaoDesktopMessage[]
 }
 

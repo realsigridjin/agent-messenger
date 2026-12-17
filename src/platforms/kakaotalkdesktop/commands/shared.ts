@@ -28,6 +28,18 @@ export function parsePositiveInt(raw: string | undefined, fallback: number, name
   return Number.parseInt(raw.trim(), 10)
 }
 
+const MAX_GOAL_CHARS = 300
+
+/** The goal of a read: one line of 1-300 characters, or undefined when none is given. */
+export function parseGoal(raw: unknown): string | undefined {
+  if (raw === undefined) return undefined
+  const goal = typeof raw === 'string' ? raw.trim() : ''
+  if (goal === '' || goal.length > MAX_GOAL_CHARS || /[\r\n]/.test(goal)) {
+    throw new KakaoDesktopError(`goal must be 1-${MAX_GOAL_CHARS} characters on one line.`, 'invalid_option')
+  }
+  return goal
+}
+
 export function parseNonNegativeInt(raw: string | undefined, fallback: number, name: string): number {
   if (raw === undefined) return fallback
   if (!/^\d+$/.test(raw.trim())) {

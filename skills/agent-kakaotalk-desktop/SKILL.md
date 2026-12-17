@@ -70,7 +70,7 @@ Log in once over VNC in the container, then turn on **설정 → 채팅 → 오�
 - `doctor [--display]` checks `xdotool`, `xclip`, `xprop`, `xwininfo`, ImageMagick, the display and credentials.
 - `screenshot <path> [--scaled]` saves the display. No model call.
 - `chat list [--limit n] [--unread | --query text]`. `--query` and `--unread` can't be combined, and a blank query is an error.
-- `message list <chat> | --self [--limit n]` reads the last messages, oldest first.
+- `message list <chat> | --self [--limit n] [--goal text]` reads the last messages, oldest first. With `--goal` (what you need to know, one line) the model reads up as far as the goal needs, and `--limit` is only the cap (default 200).
 - `message send <chat> <text> | --self <text> --yes` sends one message. Exit 0 when the new bubble was seen, 2 when it could not be confirmed, 1 on an error before Enter.
 - `chat create --member <name> --member <name> [--text <text>] [--dry-run] [--yes]` creates a regular group chat with 2 to 10 friends and sends its first message. `--text` and `--yes` are required unless `--dry-run`. Exit 0 when the first message was seen or on a dry run, 2 when it could not be confirmed, 1 on an error before Enter.
 - `watch [--interval s] [--heartbeat ticks] [--chat name...] [--peek] [--once]` prints JSON lines: `unread`, `message`, `overflow`, `error`.
@@ -82,7 +82,7 @@ When the Anthropic subscription is rate limited, commands fail at once with `rat
 
 ## Output Format
 
-JSON by default; `--pretty` indents. Chat rows are `{name, last_message, time, unread, kind}` with `kind` one of `personal`, `group`, `channel`, `self`. Messages are `{sender, text, time}`, with `sender: "me"` for your own bubbles, plus `truncated: true` on a bubble taller than the chat window (only the visible part is in `text`). `message list` returns `{chat, requested?, complete, messages}`: the newest bubbles come first, and `complete: false` means it could not get as far up as `--limit` and older bubbles are missing, so say so instead of presenting `messages` as the whole history. A send returns `{chat, requested?, text, sent, observed, unconfirmed?}`. `chat create` returns `{chat, members, requested, dry_run, text, sent, observed, unconfirmed?}`.
+JSON by default; `--pretty` indents. Chat rows are `{name, last_message, time, unread, kind}` with `kind` one of `personal`, `group`, `channel`, `self`. Messages are `{sender, text, time}`, with `sender: "me"` for your own bubbles, plus `truncated: true` on a bubble taller than the chat window (only the visible part is in `text`). `message list` returns `{chat, requested?, complete, messages}`: the newest bubbles come first, and `complete: false` means it could not get as far up as `--limit` and older bubbles are missing, so say so instead of presenting `messages` as the whole history. With `--goal` it also returns `stopped_because` and `bubbles_read`, and `complete` is true only for `goal_answered` or `start_of_chat`. A send returns `{chat, requested?, text, sent, observed, unconfirmed?}`. `chat create` returns `{chat, members, requested, dry_run, text, sent, observed, unconfirmed?}`.
 
 ## Error Handling
 
