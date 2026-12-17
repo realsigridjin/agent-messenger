@@ -5,12 +5,13 @@ import { Command } from 'commander'
 import { handleError } from '@/shared/utils/error-handler'
 
 import { checkAttachment, MAX_ATTACHMENT_BYTES } from '../attachment'
-import { SELF_CHAT, type KakaoTalkDesktopClient } from '../client'
+import { GOAL_READ_CAP, SELF_CHAT, type KakaoTalkDesktopClient } from '../client'
 import { InboxStore } from '../inbox'
 import { KakaoDesktopError, type KakaoDesktopErrorCode } from '../types'
 import {
   createClient,
   modelStatus,
+  parseGoal,
   parsePositiveInt,
   resolveWatchModel,
   type CommonOptions,
@@ -101,7 +102,9 @@ function authorized(header: string | null, token: string): boolean {
  *
  *   GET  /health                            no auth
  *   POST /chats    {limit?, unread? | query?, purpose?: "watch"} chat rows with kind and changed (nothing is marked read)
- *   POST /messages {chat|self, limit?}       last messages, the chat they came from, new/unreported/gap (marks it read)
+ *   POST /messages {chat|self, limit?, goal?} last messages, the chat they came from, new/unreported/gap (marks it read);
+ *                                            with a goal (one line) the model decides how far up to read, up to limit (default and
+ *                                            at most 200), and the answer adds stopped_because and bubbles_read
  *   POST /photos   {chat|self, limit?}       last photos as the app's own files (base64, ext) with sender and time (marks it read)
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
@@ -154,12 +157,12 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
     }
     return Buffer.from(raw, 'base64')
   }
-  const limitOf = (raw: unknown, fallback: number) => {
-    if (raw === undefined) return Math.min(fallback, maxLimit)
+  const limitOf = (raw: unknown, fallback: number, cap = maxLimit) => {
+    if (raw === undefined) return Math.min(fallback, cap)
     if (!Number.isInteger(raw) || (raw as number) <= 0) {
       throw new KakaoDesktopError('limit must be a positive integer.', 'invalid_option')
     }
-    return Math.min(raw as number, maxLimit)
+    return Math.min(raw as number, cap)
   }
 
   return async (req) => {
@@ -276,12 +279,14 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         // 409 as for /send: the file, or its caption, may be posted, so the caller must look before retrying.
         return json(result.data.sent && (result.data.caption?.sent ?? true) ? 200 : 409, result)
       }
-      const limit = limitOf(body.limit, 20)
+      // A read with a goal is capped by GOAL_READ_CAP instead of maxLimit: the model decides how far up it needs.
+      const goal = parseGoal(body.goal)
+      const limit = goal === undefined ? limitOf(body.limit, 20) : limitOf(body.limit, GOAL_READ_CAP, GOAL_READ_CAP)
       return json(
         200,
         await serial(async () => {
           const client = opts.createClient()
-          const { messages: data, ...read } = await client.readChat(self ? SELF_CHAT : chat, limit)
+          const { messages: data, ...read } = await client.readChat(self ? SELF_CHAT : chat, { limit, goal })
           // The self chat holds only this account's messages, so it has no ledger.
           return self
             ? { data, ...read, usage: client.usage }

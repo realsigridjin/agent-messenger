@@ -26,6 +26,7 @@ import {
 } from './schemas'
 import {
   KakaoDesktopError,
+  READ_STOPS,
   type KakaoDesktopAttachmentKind,
   type KakaoDesktopCaptionResult,
   type KakaoDesktopChat,
@@ -118,8 +119,25 @@ const chatReadParser = z.object({
   chat_title: z.string(),
   is_self_chat: z.boolean(),
   complete: z.boolean().optional(),
+  stopped_because: z.enum(READ_STOPS).optional(),
   messages: z.array(readMessageParser),
 })
+
+/** How many bubbles a read with a goal may go through when the caller gives no limit. */
+export const GOAL_READ_CAP = 200
+
+const TALL_BUBBLE =
+  'A bubble taller than the chat window cannot be seen whole: report the part you see with truncated true, and go on above it only if you can see the bubbles there, without scrolling back and forth over it.'
+const CLOSE_STEP =
+  'Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count.'
+
+/** A read of the last `limit` bubbles, however far up the caller's question reaches. */
+const fixedRead = (limit: number) =>
+  `Read the last ${limit} message bubbles. The chat opens at its newest bubble: write down the bubbles the window shows first, then scroll up for older ones until you have ${limit} bubbles or reach the start of the chat; report them oldest first. ${TALL_BUBBLE} If you cannot get as far up as ${limit} bubbles (a tall bubble is in the way, nothing older loads, or you are running out of steps), finish with success true, the bubbles you did read and complete false; a chat with fewer than ${limit} bubbles read to its start is complete. Never finish with success false because older bubbles could not be read.`
+
+/** A read that stops where the model judges the caller's goal is answered; `limit` is only the cap. */
+const goalRead = (goal: string, limit: number) =>
+  `Read this chat to answer a goal: ${JSON.stringify(goal)}. Decide yourself how far up to read, at most ${limit} bubbles. The chat opens at its newest bubble: write down the bubbles the window shows first, then keep scrolling up for older ones while the goal is not answered yet or the bubbles you see are still relevant to it or leave it undecided; stop when it is answered, when you reach the start of the chat, or when you have ${limit} bubbles. Report every bubble you read, oldest first. ${TALL_BUBBLE} Finish with success true and stopped_because: goal_answered when the bubbles you read answer the goal; start_of_chat when you reached the oldest bubble of the chat without the goal being answered earlier (a thing that was never said is only established this way); cap_reached when you have ${limit} bubbles and the goal is still open; blocked when you cannot get further up (a tall bubble is in the way, nothing older loads, or you are running out of steps). Put the reason in note in a few words, without quoting any message. Never finish with success false because older bubbles could not be read.`
 
 function openStep(chat: ChatTarget): string {
   return typeof chat !== 'string'
@@ -261,27 +279,47 @@ export class KakaoTalkDesktopClient {
   }
 
   /**
-   * Last messages of one chat. Opening the chat marks it read, as it would for a person. The newest bubbles come
+   * Last messages of one chat. With a `goal` the model decides how far up to read, up to `limit` bubbles (default
+   * GOAL_READ_CAP), and the read says why it stopped; without one `limit` (default 20) is how many it reads. Opening the
+   * chat marks it read, as it would for a person. The newest bubbles come
    * first: a read that cannot get as far up as asked (a bubble taller than the chat window in the way, too few
    * steps) still returns the bubbles it read, with `complete` false, rather than failing and losing the new ones.
    */
-  async readChat(chat: ChatTarget, limit = 20): Promise<KakaoDesktopChatRead> {
+  async readChat(chat: ChatTarget, opts: { limit?: number; goal?: string } = {}): Promise<KakaoDesktopChatRead> {
+    const { goal } = opts
+    const limit = opts.limit ?? (goal === undefined ? 20 : GOAL_READ_CAP)
     const { result, target, succeeded } = await this.lock.withLock(() =>
       this.openChat<z.infer<typeof chatReadParser>>(chat, (want) => ({
-        instruction: `${openStep(want)} Read the last ${limit} message bubbles. The chat opens at its newest bubble: write down the bubbles the window shows first, then scroll up for older ones until you have ${limit} bubbles or reach the start of the chat; report them oldest first. A bubble taller than the chat window cannot be seen whole: report the part you see with truncated true, and go on above it only if you can see the bubbles there, without scrolling back and forth over it. If you cannot get as far up as ${limit} bubbles (a tall bubble is in the way, nothing older loads, or you are running out of steps), finish with success true, the bubbles you did read and complete false; a chat with fewer than ${limit} bubbles read to its start is complete. Never finish with success false because older bubbles could not be read. Then close that chat window with Escape or its X button. Report the chat name exactly as the chat window shows it, without a member count.`,
+        instruction: `${openStep(want)} ${goal === undefined ? fixedRead(limit) : goalRead(goal, limit)} ${CLOSE_STEP}`,
         resultSchema: {
           type: 'object',
           properties: {
             found: foundSchema,
             chat_title: { type: 'string' },
             is_self_chat: { type: 'boolean' },
-            complete: {
-              type: 'boolean',
-              description: `true when messages holds the last ${limit} bubbles or the whole chat; false when older bubbles you were asked for are missing.`,
-            },
+            ...(goal === undefined
+              ? {
+                  complete: {
+                    type: 'boolean',
+                    description: `true when messages holds the last ${limit} bubbles or the whole chat; false when older bubbles you were asked for are missing.`,
+                  },
+                }
+              : {
+                  stopped_because: {
+                    type: 'string',
+                    enum: [...READ_STOPS],
+                    description: 'Why you stopped scrolling up: see the task.',
+                  },
+                }),
             messages: { type: 'array', items: readMessageSchema },
           },
-          required: ['found', 'chat_title', 'is_self_chat', 'complete', 'messages'],
+          required: [
+            'found',
+            'chat_title',
+            'is_self_chat',
+            goal === undefined ? 'complete' : 'stopped_because',
+            'messages',
+          ],
           additionalProperties: false,
         },
         resultParser: chatReadParser,
@@ -297,13 +335,19 @@ export class KakaoTalkDesktopClient {
     if (!isRequestedChat(target, result, result.chat_title)) {
       throw new KakaoDesktopError(`Opened "${result.chat_title}" instead of "${label(target)}".`, 'task_failed')
     }
+    const messages = result.messages
+      .slice(-limit)
+      .map(({ truncated, ...m }): KakaoDesktopMessage => (truncated ? { ...m, truncated: true } : m))
+    const read = { chat: typeof target === 'string' ? target : result.chat_title, ...requestedOf(chat) }
+    if (goal === undefined) return { ...read, complete: succeeded && result.complete !== false, messages }
+    // A failed finish, or one that names no reason, is a read that was cut off: never a complete one.
+    const stopped_because = succeeded ? (result.stopped_because ?? 'blocked') : 'blocked'
     return {
-      chat: typeof target === 'string' ? target : result.chat_title,
-      ...requestedOf(chat),
-      complete: succeeded && result.complete !== false,
-      messages: result.messages
-        .slice(-limit)
-        .map(({ truncated, ...m }): KakaoDesktopMessage => (truncated ? { ...m, truncated: true } : m)),
+      ...read,
+      complete: stopped_because === 'goal_answered' || stopped_because === 'start_of_chat',
+      stopped_because,
+      bubbles_read: messages.length,
+      messages,
     }
   }
 

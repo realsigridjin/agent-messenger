@@ -92,15 +92,16 @@ function fakeClient(log: string[], delay = 0) {
         photos: [{ sender: 'me', time: 'PM 3:50', data: Buffer.from('jpg'), ext: 'jpg' }],
       }
     },
-    async readChat(target: ChatTarget, limit: number) {
+    async readChat(target: ChatTarget, { limit, goal }: { limit?: number; goal?: string }) {
       const chat = typeof target === 'string' ? target : '(self)'
-      log.push(`read:${chat}:${limit}`)
+      log.push(goal === undefined ? `read:${chat}:${limit}` : `read:${chat}:${limit}:${goal}`)
       if (chat === 'boom') throw new KakaoDesktopError('could not open', 'task_failed')
       const resolved = resolve(chat)
       return {
         chat: resolved,
         ...requested(target),
         complete: true,
+        ...(goal === undefined ? {} : { stopped_because: 'goal_answered', bubbles_read: 2 }),
         messages: [
           { sender: 'me', text: 'hi', time: null },
           { sender: resolved, text: 'reply', time: 'PM 3:50' },
@@ -300,6 +301,30 @@ describe('createReadApi', () => {
     const msgs = await (await api(post('/messages', { chat: ' 꽃집 ', limit: 5 }))).json()
     expect(msgs.data[0].text).toBe('hi')
     expect(log).toEqual(['list:30:start', 'list:30:end', 'unread:20', 'read:꽃집:5'])
+  })
+
+  it('passes a goal to the read, which may go deeper than maxLimit up to 200 bubbles, and shows why it stopped', async () => {
+    const log: string[] = []
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    const read = await (await api(post('/messages', { chat: '꽃집', goal: ' 견적 금액이 언급됐는지 ' }))).json()
+    expect(read).toMatchObject({ complete: true, stopped_because: 'goal_answered', bubbles_read: 2 })
+    await api(post('/messages', { chat: '꽃집', goal: 'g', limit: 60 }))
+    await api(post('/messages', { chat: '꽃집', goal: 'g', limit: 999 }))
+    // Without a goal the read keeps its fixed default and maxLimit, and says nothing about a stop reason.
+    const plain = await (await api(post('/messages', { chat: '꽃집', limit: 60 }))).json()
+    expect(plain.stopped_because).toBeUndefined()
+    expect(log).toEqual(['read:꽃집:200:견적 금액이 언급됐는지', 'read:꽃집:60:g', 'read:꽃집:200:g', 'read:꽃집:50'])
+  })
+
+  it('refuses a goal that is not one line of 1-300 characters before opening any chat', async () => {
+    const log: string[] = []
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    for (const goal of ['', '  ', 'a\nb', 'x'.repeat(301), 7, null]) {
+      const res = await api(post('/messages', { chat: '꽃집', goal }))
+      expect(res.status).toBe(400)
+      expect(await res.json()).toMatchObject({ code: 'invalid_option' })
+    }
+    expect(log).toEqual([])
   })
 
   it('keeps a ledger: changed rows, new and unreported messages, sends, ack', async () => {

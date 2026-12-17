@@ -169,7 +169,7 @@ describe('KakaoTalkDesktopClient', () => {
 
     it('returns the bubbles it did read, marked incomplete, when the model gives up on the older ones', async () => {
       const { client } = setup([giveUp(read({ complete: false }))])
-      expect(await client.readChat(CHAT, 50)).toEqual({
+      expect(await client.readChat(CHAT, { limit: 50 })).toEqual({
         chat: CHAT,
         requested: CHAT,
         complete: false,
@@ -182,7 +182,7 @@ describe('KakaoTalkDesktopClient', () => {
 
     it('never reports a read the model called a failure as complete', async () => {
       const { client } = setup([giveUp(read({ complete: true }))])
-      expect(await client.readChat(CHAT, 50)).toMatchObject({ complete: false })
+      expect(await client.readChat(CHAT, { limit: 50 })).toMatchObject({ complete: false })
     })
 
     it('marks a bubble taller than the chat window as truncated and still returns the rest', async () => {
@@ -197,7 +197,7 @@ describe('KakaoTalkDesktopClient', () => {
           }),
         ),
       ])
-      const { messages, complete } = await client.readChat(CHAT, 50)
+      const { messages, complete } = await client.readChat(CHAT, { limit: 50 })
       expect(complete).toBe(false)
       expect(messages).toEqual([
         { sender: CHAT, text: '아주 긴 글의 앞부분', time: null, truncated: true },
@@ -219,10 +219,107 @@ describe('KakaoTalkDesktopClient', () => {
       // 20 + 1 = 21 steps: the 21st is the last, where the model is told to finish with what it has.
       const scrolling = Array.from({ length: 20 }, () => reply([toolUse('mouse_move', { coordinate: [10, 10] })]))
       const { client, api } = setup([...scrolling, finish(read({ complete: false }))])
-      expect(await client.readChat(CHAT, 1)).toMatchObject({ complete: false, messages: [{ text: '새 메시지' }] })
+      expect(await client.readChat(CHAT, { limit: 1 })).toMatchObject({
+        complete: false,
+        messages: [{ text: '새 메시지' }],
+      })
       const lastRequest = api.requests[api.requests.length - 1]!
       const lastMessage = lastRequest.messages[lastRequest.messages.length - 1]!.content as { type: string }[]
       expect(lastMessage.some((b) => b.type === 'text')).toBe(true)
+    })
+  })
+
+  describe('a read with a goal', () => {
+    const GOAL = '견적 금액이 언급됐는지'
+    const read = (extra: Record<string, unknown>) => ({
+      found: true,
+      chat_title: CHAT,
+      is_self_chat: false,
+      messages: [
+        { sender: CHAT, text: '안녕하세요', time: null },
+        { sender: CHAT, text: '새 메시지', time: null },
+      ],
+      ...extra,
+    })
+    const giveUp = (result: unknown) =>
+      reply([toolUse('finish', { success: false, note: 'out of steps', result }, null)])
+
+    it('reports why the model stopped and how many bubbles it read, and is complete once the goal was answered', async () => {
+      const { client, api } = setup([finish(read({ stopped_because: 'goal_answered' }))])
+      expect(await client.readChat(CHAT, { goal: GOAL })).toEqual({
+        chat: CHAT,
+        requested: CHAT,
+        complete: true,
+        stopped_because: 'goal_answered',
+        bubbles_read: 2,
+        messages: [
+          { sender: CHAT, text: '안녕하세요', time: null },
+          { sender: CHAT, text: '새 메시지', time: null },
+        ],
+      })
+      expect(JSON.stringify(api.requests[0])).toContain(GOAL)
+    })
+
+    it('is complete at the start of the chat and incomplete when the model hit its cap or was blocked', async () => {
+      const complete = async (stopped_because: string) =>
+        (await setup([finish(read({ stopped_because }))]).client.readChat(CHAT, { goal: GOAL })).complete
+      expect(await complete('start_of_chat')).toBe(true)
+      expect(await complete('cap_reached')).toBe(false)
+      expect(await complete('blocked')).toBe(false)
+    })
+
+    it('decides complete from the reason alone, not from the old complete flag', async () => {
+      const { client } = setup([finish(read({ stopped_because: 'cap_reached', complete: true }))])
+      expect(await client.readChat(CHAT, { goal: GOAL })).toMatchObject({
+        complete: false,
+        stopped_because: 'cap_reached',
+      })
+    })
+
+    it('is blocked, never complete, when the finish was a failure or named no reason', async () => {
+      const failed = setup([giveUp(read({ stopped_because: 'goal_answered' }))])
+      expect(await failed.client.readChat(CHAT, { goal: GOAL })).toMatchObject({
+        complete: false,
+        stopped_because: 'blocked',
+        bubbles_read: 2,
+      })
+      const silent = setup([finish(read({}))])
+      expect(await silent.client.readChat(CHAT, { goal: GOAL })).toMatchObject({
+        complete: false,
+        stopped_because: 'blocked',
+      })
+    })
+
+    it('keeps limit as a hard cap on the bubbles it returns', async () => {
+      const { client } = setup([finish(read({ stopped_because: 'cap_reached' }))])
+      expect(await client.readChat(CHAT, { goal: GOAL, limit: 1 })).toMatchObject({
+        bubbles_read: 1,
+        messages: [{ text: '새 메시지' }],
+      })
+    })
+
+    it('gives a goal read the step budget of its cap, 200 bubbles unless limit says less', async () => {
+      const scrolling = () => Array.from({ length: 25 }, () => reply([toolUse('mouse_move', { coordinate: [10, 10] })]))
+      const done = finish(read({ stopped_because: 'goal_answered' }))
+      const deep = setup([...scrolling(), done])
+      expect(await deep.client.readChat(CHAT, { goal: GOAL })).toMatchObject({ stopped_because: 'goal_answered' })
+      const capped = setup([...scrolling(), done])
+      await expect(capped.client.readChat(CHAT, { goal: GOAL, limit: 1 })).rejects.toMatchObject({
+        code: 'step_limit',
+      })
+    })
+
+    it('leaves a read without a goal as it was: a fixed limit and no stop reason', async () => {
+      const { client } = setup([finish(read({ complete: true }))])
+      expect(await client.readChat(CHAT, { limit: 50 })).toEqual({
+        chat: CHAT,
+        requested: CHAT,
+        complete: true,
+        messages: [
+          { sender: CHAT, text: '안녕하세요', time: null },
+          { sender: CHAT, text: '새 메시지', time: null },
+        ],
+      })
     })
   })
 
@@ -237,9 +334,9 @@ describe('KakaoTalkDesktopClient', () => {
     })
     // 26 steps: more than the default budget of 20, which is what cut a 40-bubble group read off.
     const long = setup([...scrolling(), read])
-    expect(await long.client.readChat(CHAT, 40)).toMatchObject({ chat: CHAT })
+    expect(await long.client.readChat(CHAT, { limit: 40 })).toMatchObject({ chat: CHAT })
     const short = setup([...scrolling(), read])
-    await expect(short.client.readChat(CHAT, 1)).rejects.toMatchObject({ code: 'step_limit' })
+    await expect(short.client.readChat(CHAT, { limit: 1 })).rejects.toMatchObject({ code: 'step_limit' })
   })
 
   it("returns the app's files of the photos the model saved, by the numbers it reports, the last `limit` of them", async () => {
