@@ -35,8 +35,8 @@ function fakeClient(log: string[], delay = 0) {
       log.push(JSON.stringify({ action, name, identity }))
       return { name, state: 'profile' as const, attempted: false, evidence: 'Business profile' }
     },
-    async explore(goal: string) {
-      log.push(`explore:${goal}`)
+    async explore(goal: string, menu = false) {
+      log.push(`${menu ? 'menu' : 'explore'}:${goal}`)
       return {
         scope: 'desktop' as const,
         state: 'not_visible' as const,
@@ -199,6 +199,24 @@ describe('createReadApi', () => {
     expect(response.status).toBe(200)
     expect((await response.json()).data).toMatchObject({ scope: 'desktop', state: 'not_visible' })
     expect(log).toEqual(['explore:What does the current search cover?'])
+  })
+
+  it('gates menu inspection separately from plain exploration and rejects mixed capabilities', async () => {
+    const log: string[] = []
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    const enabled = createReadApi({ token: TOKEN, createClient: fakeClient(log), allowSend: true })
+    const body = { goal: 'Inspect a directory menu', menu: true }
+    expect((await api(post('/explore', body))).status).toBe(403)
+    for (const bad of [
+      { ...body, menu: 'false' },
+      { ...body, text: 'submit' },
+      { ...body, center: [1, 2] },
+    ]) {
+      expect((await enabled(post('/explore', bad))).status).toBe(400)
+    }
+    expect(log).toHaveLength(0)
+    expect((await enabled(post('/explore', body))).status).toBe(200)
+    expect(log).toEqual(['menu:Inspect a directory menu'])
   })
 
   it('accepts only scoped Channel actions and requires a write-enabled server for additions', async () => {

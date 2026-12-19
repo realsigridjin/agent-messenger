@@ -212,6 +212,16 @@ export function isMainWindow(win: DesktopWindow): boolean {
   return MAIN_WINDOW_TITLES.has(win.name.trim()) && win.height >= MAIN_WINDOW_MIN_HEIGHT_PX
 }
 
+export function onMainToolbar(win: DesktopWindow, x: number, y: number): boolean {
+  return (
+    isMainWindow(win) &&
+    x >= win.x + RAIL_PX &&
+    x < win.x + win.width &&
+    y >= win.y + TITLE_BAR_PX &&
+    y < win.y + SEARCH_ROW_TOP_PX
+  )
+}
+
 function refused(reason: string): KakaoDesktopError {
   return new KakaoDesktopError(`Refused in a read-only task: ${reason}.`, 'action_failed')
 }

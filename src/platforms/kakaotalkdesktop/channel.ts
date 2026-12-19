@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 import { isMainWindow } from './computer-agent'
-import type { DesktopWindow } from './controller'
+import { sameWindow } from './controller'
 import type { GroupDriver } from './group'
 import { framePoint } from './image'
 import { sameChat } from './names'
@@ -69,15 +69,6 @@ export interface ChannelResult {
   attempted: boolean
 }
 
-const unchanged = (before: DesktopWindow, now: DesktopWindow | null) =>
-  now !== null &&
-  before.id === now.id &&
-  before.name === now.name &&
-  before.x === now.x &&
-  before.y === now.y &&
-  before.width === now.width &&
-  before.height === now.height
-
 export async function channelOperation(
   driver: GroupDriver,
   request: z.infer<typeof channelRequest>,
@@ -132,7 +123,7 @@ export async function channelOperation(
         observeOnly: true,
       })
       const v = check.result
-      if (!matches(v) || !focus || !unchanged(focus, await desktop.activeWindow())) {
+      if (!matches(v) || !focus || !sameWindow(focus, await desktop.activeWindow())) {
         return attempted ? uncertain() : outcome('blocked', 'Could not verify the focused profile and its identity.')
       }
       if (action === 'add' && v.state === 'connected') return outcome(attempted ? 'added' : 'connected', v.evidence)
@@ -155,7 +146,7 @@ export async function channelOperation(
             p / check.frame.scale >= (i === 0 ? check.frame.screenWidth : check.frame.screenHeight),
         ) ||
         (!isMainWindow(focus) && original.has(focus.id)) ||
-        !unchanged(focus, await desktop.windowAt(x, y))
+        !sameWindow(focus, await desktop.windowAt(x, y))
       ) {
         return attempted ? uncertain() : outcome('blocked', 'The control is outside the verified Channel view.')
       }

@@ -52,10 +52,12 @@ async function channelAction(
   }
 }
 
-async function exploreAction(goal: string, options: CommonOptions): Promise<void> {
+async function exploreAction(goal: string, options: CommonOptions & { menu?: boolean }): Promise<void> {
   try {
     const client = createClient(options)
-    console.log(formatOutput(withUsage(client, await client.explore(goal), options.verbose), options.pretty))
+    console.log(
+      formatOutput(withUsage(client, await client.explore(goal, options.menu), options.verbose), options.pretty),
+    )
   } catch (error) {
     handleError(error as Error)
   }
@@ -112,6 +114,7 @@ export const chatCommand = new Command('chat')
     common(
       new Command('explore')
         .description('Inspect the desktop UI without sending or changing account settings')
+        .option('--menu', 'Open and inspect one verified navigation menu without choosing an item')
         .argument('<goal>'),
     ).action(exploreAction),
   )

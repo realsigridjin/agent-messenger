@@ -17,6 +17,15 @@ export interface DesktopWindow {
   height: number
 }
 
+export const sameWindow = (before: DesktopWindow, now: DesktopWindow | null) =>
+  now !== null &&
+  before.id === now.id &&
+  before.name === now.name &&
+  before.x === now.x &&
+  before.y === now.y &&
+  before.width === now.width &&
+  before.height === now.height
+
 /** The desktop the agent drives, in real screen pixels. */
 export interface DesktopController {
   screenshot(): Promise<Buffer>
