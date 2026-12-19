@@ -110,9 +110,30 @@ describe('Channel controls', () => {
   }
 
   it('does not treat a negative directory search as proof of absence or a request to add', async () => {
-    const { client, clicks } = session([finish({ ...profile, state: 'not_visible', name: '', channel: false })])
-    expect(await client.channel('inspect', CHAT)).toMatchObject({ state: 'not_visible', attempted: false })
-    expect(clicks()).toHaveLength(0)
+    for (const patch of [{}, { center: [] }, { center: null }]) {
+      const { client, clicks } = session([
+        finish({
+          state: 'not_visible',
+          name: '',
+          channel: false,
+          matches_identity: false,
+          evidence: 'No matches in this view.',
+          ...patch,
+        }),
+      ])
+      expect(await client.channel('inspect', CHAT)).toMatchObject({ state: 'not_visible', attempted: false })
+      expect(clicks()).toHaveLength(0)
+    }
+  })
+
+  it('verifies a subscription from evidence even when readback has no button coordinates', async () => {
+    const { client, clicks } = session([
+      finish(profile),
+      button('add'),
+      finish({ ...profile, state: 'connected', center: [] }),
+    ])
+    expect(await client.channel('add', CHAT, details)).toMatchObject({ state: 'added', attempted: true })
+    expect(clicks()).toHaveLength(1)
   })
 
   it('requires proof of business identity and rejects invalid requests before browsing', async () => {
@@ -174,6 +195,11 @@ describe('Channel controls', () => {
   it('does not click a wrong control, an out-of-frame point, an unverified identity or a preexisting popup', async () => {
     for (const change of [
       { control: 'open' },
+      { center: undefined },
+      { center: [] },
+      { center: [4] },
+      { center: [4, 5, 6] },
+      { center: [4.5, 6] },
       { center: [99999, 200] },
       { matches_identity: false },
       { name: CHAT + 'X' },
