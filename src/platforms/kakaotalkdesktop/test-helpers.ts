@@ -20,6 +20,7 @@ export function solidPng(width: number, height: number, rgb: [number, number, nu
 export const MAIN_WINDOW: DesktopWindow = { id: '1', name: '카카오톡', x: 0, y: 0, width: 1920, height: 1080 }
 
 export class FakeDesktop implements DesktopController {
+  verifyFocusedText?: DesktopController['verifyFocusedText']
   calls: { op: string; args: unknown[] }[] = []
   screens: Buffer[]
   /** Front to back: `windowAt` returns the first one that contains the point. */

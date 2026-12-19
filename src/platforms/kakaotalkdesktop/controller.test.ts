@@ -118,6 +118,49 @@ describe('X11Controller', () => {
     expect(calls[2]!.args).toEqual(['key', '--clearmodifiers', 'ctrl+v'])
   })
 
+  it('compares only a fresh field copy, never the ID still on the clipboard after paste', async () => {
+    const expected = '@바다'
+    for (const [copied, result] of [
+      [expected, 'match'],
+      ['@바디', 'mismatch'],
+      [expected + ' ', 'mismatch'],
+      [null, 'unavailable'],
+    ] as const) {
+      let clipboard = expected
+      const keys: string[] = []
+      const exec: Exec = async (cmd, args, opts) => {
+        if (cmd === 'xclip' && args.includes('-in')) clipboard = String(opts?.input)
+        if (cmd === 'xdotool') {
+          const key = args.at(-1)!
+          keys.push(key)
+          if (key === 'ctrl+c' && copied !== null) clipboard = copied
+        }
+        return { code: 0, stdout: Buffer.from(args.includes('-out') ? clipboard : ''), stderr: '' }
+      }
+      const desktop = new X11Controller(':42', exec)
+      expect(await desktop.verifyFocusedText(expected, async () => true)).toBe(result)
+      expect(keys).toEqual(['ctrl+a', 'ctrl+c'])
+      expect(clipboard).toBe(expected)
+    }
+  })
+
+  it('never trusts stale clipboard ownership or copies after a focus change', async () => {
+    for (const loss of ['initial', 'selected', 'ownership']) {
+      const { exec, calls } = recorder(0, loss === 'ownership' ? '@바다' : undefined)
+      const desktop = new X11Controller(':42', exec)
+      let checks = 0
+      expect(
+        await desktop.verifyFocusedText(
+          '@바다',
+          async () => loss === 'ownership' || (loss === 'selected' && ++checks === 1),
+        ),
+      ).toBe('unavailable')
+      expect(calls.filter((c) => c.cmd === 'xdotool').map((c) => c.args.at(-1))).toEqual(
+        loss === 'selected' ? ['ctrl+a'] : [],
+      )
+    }
+  })
+
   it('does not paste a file the clipboard does not serve', async () => {
     const { calls, exec } = recorder(0, 'file:///tmp/other.png\r\n')
     await expect(new X11Controller(':1', exec).pasteFile('/tmp/beach.png')).rejects.toMatchObject({

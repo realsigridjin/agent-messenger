@@ -16,6 +16,7 @@ export type NavigationStep =
   | 'id_tab_clicked'
   | 'id_field_clicked'
   | 'id_entered'
+  | 'id_copy_verified'
   | 'search_clicked'
   | 'lookup_submitted'
   | 'lookup_unconfirmed'

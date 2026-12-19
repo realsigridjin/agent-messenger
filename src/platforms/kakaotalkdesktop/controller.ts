@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 
 import type { LowerWindow } from './desktop-stacking'
@@ -6,6 +7,7 @@ import { KakaoDesktopError } from './types'
 
 export type MouseButton = 'left' | 'right' | 'middle'
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right'
+type TextCheck = 'match' | 'mismatch' | 'unavailable'
 
 /** A top-level X window, in screen pixels. */
 export interface DesktopWindow {
@@ -42,6 +44,7 @@ export interface DesktopController {
   drag(from: [number, number], to: [number, number], modifiers?: string): Promise<void>
   scroll(direction: ScrollDirection, amount: number, at?: [number, number], modifiers?: string): Promise<void>
   typeText(text: string): Promise<void>
+  verifyFocusedText?(expected: string, anchored: () => Promise<boolean>): Promise<TextCheck>
   /** Pastes the file at `path` (Ctrl+V) where the keyboard focus is, as a file copied in a file manager. */
   pasteFile(path: string): Promise<void>
   key(combo: string, repeat?: number): Promise<void>
@@ -310,6 +313,26 @@ export class X11Controller implements DesktopController {
       throw new KakaoDesktopError('The clipboard does not hold the message text; nothing was pasted.', 'action_failed')
     }
     await this.xdotool(['key', '--clearmodifiers', 'ctrl+v'])
+  }
+
+  async verifyFocusedText(expected: string, anchored: () => Promise<boolean>): Promise<TextCheck> {
+    // The paste left the expected ID on CLIPBOARD. A fresh marker distinguishes a failed Copy.
+    const selection = ['-selection', 'clipboard']
+    const write = (input: string) => this.run('xclip', [...selection, '-in'], { input, forks: true })
+    const read = () => this.run('xclip', [...selection, '-out'])
+    const marker = randomUUID()
+    try {
+      await write(marker)
+      if ((await read()).toString() !== marker || !(await anchored())) return 'unavailable'
+      await this.key('ctrl+a')
+      if ((await read()).toString() !== marker || !(await anchored())) return 'unavailable'
+      await this.key('ctrl+c')
+      const copied = await read()
+      if (copied.equals(Buffer.from(marker)) || !copied.length) return 'unavailable'
+      return copied.equals(Buffer.from(expected)) ? 'match' : 'mismatch'
+    } finally {
+      await write(expected)
+    }
   }
 
   /**
