@@ -230,8 +230,8 @@ export class KakaoTalkDesktopClient {
     return this.agent.run(task)
   }
 
-  async channel(action: ChannelAction, name: string, identity?: string) {
-    return this.lock.withLock(() => channelOperation(this.driver, { action, name, identity }))
+  async channel(action: ChannelAction, name: string, identity?: string, searchId?: string) {
+    return this.lock.withLock(() => channelOperation(this.driver, { action, name, identity, searchId }))
   }
 
   async explore(goal: string, menu = false) {
