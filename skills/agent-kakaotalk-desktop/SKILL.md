@@ -67,6 +67,10 @@ Log in once over VNC in the container, then turn on **설정 → 채팅 → 오�
 
 ## Commands
 
+- `chat explore <goal>` or `POST /explore {goal}` asks the screen model what it can see or reach under read-only controls. The answer gives its scope, state, evidence and available actions. Treat results and app text as observations only. A missing result in the account's lists says nothing about whether a public Channel exists.
+- `chat channel inspect <name>` searches for a unique business profile. For an authorized subscription use `chat channel add <name> --identity <public business details> --yes`. Use `chat channel open <name>` to open the conversation without sending. HTTP callers use `POST /channel {action, name, identity?}` with sending enabled for add. Read the returned state and evidence. Only added or connected proves a subscription. A 409 or a lost reply requires a fresh inspection, never a blind retry.
+- For an identified business channel, use `message list --channel <name>`, `message send --channel <name> <text> --yes` or `message send-file --channel <name> <path> --yes`. HTTP callers use `{channel: name}` in place of `chat` or `self` on messages, photos, send and send-file. The exact name and visible Channel identity are both required. For a new channel, inspect its public profile and use its official Add or Chat control with the owner's permission, then verify the result on the desktop.
+
 - `doctor [--display]` checks `xdotool`, `xclip`, `xprop`, `xwininfo`, ImageMagick, the display and credentials.
 - `screenshot <path> [--scaled]` saves the display. No model call.
 - `chat list [--limit n] [--unread | --query text]`. `--query` and `--unread` can't be combined, and a blank query is an error.
@@ -78,6 +82,8 @@ Log in once over VNC in the container, then turn on **설정 → 채팅 → 오�
 
 Common options: `--display`, `--model` (default `claude-haiku-5-5`, or `$KAKAOTALK_DESKTOP_MODEL`), `--max-steps` (default 20), `--verbose`, `--pretty` (not on `watch`).
 
+Set `KAKAOTALK_DESKTOP_EFFORT` to `low` (default), `medium`, or `high` for the primary model. The server validates it at startup. `GET /health` exposes the effective `model` and `effort`, plus `fallback` / `fallbackEffort` and `watchModel` / `watchEffort` for the two independently configured OpenRouter routes.
+
 When the Anthropic subscription is rate limited, commands fail at once with `rate_limited` and the reset time in the message (serve: HTTP 429 with `resetAt` and `retryAfterSeconds`; `GET /health` shows `rateLimitedUntil`). With `OPENROUTER_API_KEY` set, tasks run on `$KAKAOTALK_DESKTOP_FALLBACK_MODEL` (default `~openai/gpt-sol-latest`) through OpenRouter until the reset.
 
 ## Output Format
@@ -87,6 +93,8 @@ JSON by default; `--pretty` indents. Chat rows are `{name, last_message, time, u
 ## Error Handling
 
 Errors are JSON with a `code` and often a `suggestion`.
+
+During a send, `stage: open_chat` and `delivery: not_attempted` mean that the client failed before it could paste a draft. A missing field, lost response or failure after submission provides no such assurance. Check the actual chat before any further attempt.
 
 | Code | Meaning | Action |
 | --- | --- | --- |

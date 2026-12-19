@@ -34,6 +34,12 @@ function run(...args: string[]) {
   return chatCommand.parseAsync(['node', 'chat', 'create', ...args])
 }
 const members = ['--member', '길동님', '--member', '김민지']
+it('channel add cannot run without an explicit confirmation', async () => {
+  const op = spyOn(KakaoTalkDesktopClient.prototype, 'channel')
+  await chatCommand.parseAsync(['node', 'chat', 'channel', 'add', 'shop', '--identity', 'designer'])
+  expect(JSON.parse(stderr.join(''))).toMatchObject({ code: 'confirmation_required' })
+  expect(op).not.toHaveBeenCalled()
+})
 const made = { chat: '홍길동, 김민지', members: ['홍길동', '김민지'], requested: ['길동님', '김민지'], observed: null }
 
 it('create: needs --text and --yes unless it is a dry run, and never touches the client without them', async () => {

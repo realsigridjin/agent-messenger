@@ -56,6 +56,18 @@ it('send: exits 0 when the bubble was confirmed', async () => {
   expect(exitSpy).toHaveBeenCalledWith(0)
 })
 
+it('passes an explicit channel without falling back to a friend', async () => {
+  sendSpy.mockResolvedValue({ chat: 'Studio', text: 'hello', sent: true, observed: 'hello' })
+  await run('send', '--channel', 'Studio', 'hello', '--yes')
+  expect(sendSpy).toHaveBeenCalledWith({ channel: 'Studio' }, 'hello')
+})
+
+it('refuses conflicting self and channel targets', async () => {
+  await run('send', '--channel', '--self', 'hello', '--yes')
+  expect(sendSpy).not.toHaveBeenCalled()
+  expect(exitSpy).toHaveBeenCalledWith(1)
+})
+
 it('send: exits 2 and warns to check the chat when delivery is unconfirmed', async () => {
   sendSpy.mockResolvedValue({
     chat: '나와의 채팅',

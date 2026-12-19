@@ -63,6 +63,7 @@ export interface AgentTask<T> {
    * only navigation keys work, and right-click, drag and modifiers are refused.
    */
   readOnly: boolean
+  observeOnly?: boolean
   /**
    * Read-only tasks only: also allow clicks below the title bar of windows that
    * opened during this task, such as the profile card the self-chat route opens,
@@ -385,11 +386,13 @@ export class ComputerAgent {
     }
     const photos: SavedPhoto[] = []
 
-    const tools: Anthropic.ToolUnion[] = [
-      { type: 'computer_toolset_20260801', cache_control: { type: 'ephemeral' } },
-      finishTool,
-      ...(photoJob === null ? [] : [photoTool]),
-    ]
+    const tools: Anthropic.ToolUnion[] = task.observeOnly
+      ? [finishTool]
+      : [
+          { type: 'computer_toolset_20260801', cache_control: { type: 'ephemeral' } },
+          finishTool,
+          ...(photoJob === null ? [] : [photoTool]),
+        ]
 
     const messages: Anthropic.MessageParam[] = [
       {
@@ -467,6 +470,9 @@ export class ComputerAgent {
             frame: { scale: shot.scale, screenWidth: shot.screenWidth, screenHeight: shot.screenHeight },
             photos,
           }
+        }
+        if (task.observeOnly) {
+          throw new KakaoDesktopError('A screen-only check cannot perform an action.', 'action_failed')
         }
         if (failed) {
           results.push(errorResult(call, 'Not executed: an earlier computer action in this turn failed.'))

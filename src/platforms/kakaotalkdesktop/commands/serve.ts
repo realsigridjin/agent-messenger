@@ -5,6 +5,7 @@ import { Command } from 'commander'
 import { handleError } from '@/shared/utils/error-handler'
 
 import { checkAttachment, MAX_ATTACHMENT_BYTES } from '../attachment'
+import { parseChannelRequest } from '../channel'
 import { GOAL_READ_CAP, SELF_CHAT, type KakaoTalkDesktopClient } from '../client'
 import { InboxStore } from '../inbox'
 import { KakaoDesktopError, type KakaoDesktopErrorCode } from '../types'
@@ -13,7 +14,6 @@ import {
   modelStatus,
   parseGoal,
   parsePositiveInt,
-  resolveWatchModel,
   type CommonOptions,
   type ModelStatus,
   type TaskPurpose,
@@ -24,7 +24,16 @@ type ClientFactory = (
   purpose?: TaskPurpose,
 ) => Pick<
   KakaoTalkDesktopClient,
-  'listChats' | 'unreadChats' | 'readChat' | 'chatPhotos' | 'sendMessage' | 'sendFile' | 'createGroupChat' | 'usage'
+  | 'explore'
+  | 'channel'
+  | 'listChats'
+  | 'unreadChats'
+  | 'readChat'
+  | 'chatPhotos'
+  | 'sendMessage'
+  | 'sendFile'
+  | 'createGroupChat'
+  | 'usage'
 >
 
 export interface ReadApiOptions {
@@ -44,6 +53,8 @@ export interface ReadApiOptions {
 
 const ENDPOINTS = [
   'GET /health',
+  'POST /explore',
+  'POST /channel (inspect, open, or add when enabled)',
   'POST /chats',
   'POST /messages',
   'POST /photos',
@@ -53,7 +64,18 @@ const ENDPOINTS = [
   'POST /send-file (when enabled)',
   'POST /group (a dry run always; creating when sending is enabled)',
 ]
-const PATHS = ['/chats', '/messages', '/photos', '/ledger', '/ack', '/send', '/send-file', '/group']
+const PATHS = [
+  '/channel',
+  '/explore',
+  '/chats',
+  '/messages',
+  '/photos',
+  '/ledger',
+  '/ack',
+  '/send',
+  '/send-file',
+  '/group',
+]
 /** Most photos one POST /photos returns. */
 const MAX_PHOTOS = 20
 /** Longest base64 text that can decode to MAX_ATTACHMENT_BYTES. */
@@ -101,15 +123,16 @@ function authorized(header: string | null, token: string): boolean {
  * what was already reported to the owner, so the caller can say what is new since then.
  *
  *   GET  /health                            no auth
+ *   POST /explore  {goal}                    inspect the PC app under its read-only controls
  *   POST /chats    {limit?, unread? | query?, purpose?: "watch"} chat rows with kind and changed (nothing is marked read)
- *   POST /messages {chat|self, limit?, goal?} last messages, the chat they came from, new/unreported/gap (marks it read);
+ *   POST /messages {chat|channel|self, limit?, goal?} last messages, the chat they came from, new/unreported/gap (marks it read);
  *                                            with a goal (one line) the model decides how far up to read, up to limit (default and
  *                                            at most 200), and the answer adds stopped_because and bubbles_read
- *   POST /photos   {chat|self, limit?}       last photos as the app's own files (base64, ext) with sender and time (marks it read)
+ *   POST /photos   {chat|channel|self, limit?} last photos as the app's own files (base64, ext) with sender and time (marks it read)
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
- *   POST /send     {chat|self, text}         one message (only with allowSend); self: true = 나와의 채팅
- *   POST /send-file {chat|self, filename, data_base64, caption?}  one image or PDF, then the caption (allowSend)
+ *   POST /send     {chat|channel|self, text} one message (only with allowSend); self: true = 나와의 채팅
+ *   POST /send-file {chat|channel|self, filename, data_base64, caption?}  one image or PDF, then the caption (allowSend)
  *   POST /group    {members, text?, dryRun?} a new group chat and its first message (allowSend), or a dry run
  */
 export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<Response> {
@@ -186,10 +209,48 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
 
     try {
       const body = parseBody(await req.text())
+      if (path === '/channel') {
+        const { action, name, identity } = parseChannelRequest(body)
+        if (action === 'add' && opts.allowSend !== true) return json(403, SEND_DISABLED)
+        const result = await serial(async () => {
+          const client = opts.createClient()
+          return { data: await client.channel(action, name, identity), usage: client.usage }
+        })
+        return json(result.data.state === 'unconfirmed' ? 409 : 200, result)
+      }
+      const channel = typeof body.channel === 'string' ? body.channel.trim() : ''
+      if (
+        body.channel !== undefined &&
+        (!['/messages', '/photos', '/send', '/send-file'].includes(path) ||
+          body.chat !== undefined ||
+          body.self !== undefined ||
+          !channel ||
+          channel.length > 50 ||
+          channel.includes('\n') ||
+          channel.includes('\r'))
+      ) {
+        throw new KakaoDesktopError('Use one exact channel name without chat or self.', 'invalid_option')
+      }
+      if (path === '/explore') {
+        const goal = parseGoal(body.goal)
+        if (!goal || Object.keys(body).length !== 1) {
+          throw new KakaoDesktopError('Exploration accepts only a goal.', 'invalid_option')
+        }
+        return json(
+          200,
+          await serial(async () => {
+            const client = opts.createClient()
+            return { data: await client.explore(goal), usage: client.usage }
+          }),
+        )
+      }
       if (path === '/chats') {
         const limit = limitOf(body.limit, 20)
         const query = typeof body.query === 'string' ? body.query.trim() : undefined
-        if (query !== undefined && (query === '' || query.length > 50 || /[\r\n]/.test(query))) {
+        if (
+          query !== undefined &&
+          (query === '' || query.length > 50 || query.includes('\r') || query.includes('\n'))
+        ) {
           throw new KakaoDesktopError('query must be 1-50 characters on one line.', 'invalid_option')
         }
         if (query !== undefined && body.unread === true) {
@@ -234,7 +295,9 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
       // `self: true` (POST /messages, /photos, /send and /send-file) is your own chat; `chat` is always a chat name.
       const self =
         body.self === true && (path === '/messages' || path === '/photos' || path === '/send' || path === '/send-file')
-      if (!chat === !self) throw new KakaoDesktopError('Give either chat (string) or self: true.', 'invalid_option')
+      if (!channel && !chat === !self)
+        throw new KakaoDesktopError('Give either chat (string) or self: true.', 'invalid_option')
+      const target = channel ? { channel } : self ? SELF_CHAT : chat
       if (path === '/ledger') return json(200, { data: inbox.ledger(chat, limitOf(body.limit, 100)) })
       if (path === '/ack') return json(200, { data: inbox.ack(chat) })
       if (path === '/photos') {
@@ -243,7 +306,7 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
           200,
           await serial(async () => {
             const client = opts.createClient()
-            const { photos, ...read } = await client.chatPhotos(self ? SELF_CHAT : chat, limit)
+            const { photos, ...read } = await client.chatPhotos(target, limit)
             const data = photos.map(({ data: bytes, ...photo }) => ({
               ...photo,
               data_base64: bytes.toString('base64'),
@@ -256,7 +319,7 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         const text = messageText(body.text)
         const result = await serial(async () => {
           const client = opts.createClient()
-          const data = await client.sendMessage(self ? SELF_CHAT : chat, text)
+          const data = await client.sendMessage(target, text)
           if (data.sent && !self) recordSent(data.chat, text)
           return { data, usage: client.usage }
         })
@@ -272,7 +335,7 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         const caption = body.caption === undefined ? undefined : messageText(body.caption)
         const result = await serial(async () => {
           const client = opts.createClient()
-          const data = await client.sendFile(self ? SELF_CHAT : chat, file, { caption })
+          const data = await client.sendFile(target, file, { caption })
           if (caption !== undefined && data.caption?.sent && !self) recordSent(data.chat, caption)
           return { data, usage: client.usage }
         })
@@ -286,7 +349,7 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         200,
         await serial(async () => {
           const client = opts.createClient()
-          const { messages: data, ...read } = await client.readChat(self ? SELF_CHAT : chat, { limit, goal })
+          const { messages: data, ...read } = await client.readChat(target, { limit, goal })
           // The self chat holds only this account's messages, so it has no ledger.
           return self
             ? { data, ...read, usage: client.usage }
@@ -341,13 +404,14 @@ async function serveAction(
     const port = parsePositiveInt(options.port, 8787, '--port')
     // Checked here so a bad value fails at startup, not on every request.
     parsePositiveInt(options.maxSteps, 20, '--max-steps')
-    resolveWatchModel()
+    const status = () => modelStatus(process.env, Date.now(), options.model)
+    status()
     const allowSend = sendEnabled(options.allowSend)
     const handler = createReadApi({
       token,
       allowSend,
       createClient: (purpose) => createClient(options, purpose),
-      modelStatus: () => modelStatus(),
+      modelStatus: status,
     })
     Bun.serve({ port, hostname: options.host ?? '0.0.0.0', idleTimeout: 0, fetch: handler })
     process.stderr.write(

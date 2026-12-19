@@ -12,20 +12,22 @@ import { KakaoDesktopError } from '../types'
 import { createClient, parseGoal, parsePositiveInt, withUsage, type CommonOptions } from './shared'
 
 /** `--self` is your own chat (나와의 채팅); a chat argument is always a chat or friend name (see readChat). */
-function targetOf(chat: string | undefined, self: boolean | undefined): ChatTarget {
+function targetOf(chat: string | undefined, { self, channel }: TargetOptions): ChatTarget {
+  if (channel && self) throw new KakaoDesktopError('Choose --channel or --self.', 'invalid_option')
+  if (channel && chat !== undefined) return { channel: chat }
   if (self === true && chat === undefined) return SELF_CHAT
   if (self !== true && chat !== undefined) return chat
   throw new KakaoDesktopError('Give either a chat name or --self.', 'invalid_option')
 }
 
-type TargetOptions = CommonOptions & { self?: boolean }
+type TargetOptions = CommonOptions & { self?: boolean; channel?: boolean }
 
 async function listAction(
   chat: string | undefined,
   options: TargetOptions & { limit?: string; goal?: string },
 ): Promise<void> {
   try {
-    const target = targetOf(chat, options.self)
+    const target = targetOf(chat, options)
     const goal = parseGoal(options.goal)
     const limit = parsePositiveInt(options.limit, goal === undefined ? 20 : GOAL_READ_CAP, '--limit')
     const client = createClient(options)
@@ -45,7 +47,7 @@ async function sendAction(
   try {
     // With --self the only argument is the text.
     const [chat, text] = options.self === true && second === undefined ? [undefined, first] : [first, second]
-    const target = targetOf(chat, options.self)
+    const target = targetOf(chat, options)
     if (text === undefined) throw new KakaoDesktopError('Message text is required.', 'invalid_option')
     if (!options.yes) {
       throw new KakaoDesktopError(
@@ -71,7 +73,7 @@ async function sendFileAction(
   try {
     // With --self the only argument is the file.
     const [chat, path] = options.self === true && second === undefined ? [undefined, first] : [first, second]
-    const target = targetOf(chat, options.self)
+    const target = targetOf(chat, options)
     if (path === undefined) throw new KakaoDesktopError('A file path is required.', 'invalid_option')
     if (!options.yes) {
       throw new KakaoDesktopError(
@@ -113,6 +115,7 @@ export const messageCommand = new Command('message')
         .description('Read the last messages of a chat (opens it, so it is marked read): list <chat> or list --self')
         .argument('[chat]', 'chat name as shown in KakaoTalk, taken literally')
         .option('--self', 'your own chat (나와의 채팅) instead of a named chat')
+        .option('--channel', 'require an exact KakaoTalk Channel with visible channel identity')
         .option('--limit <n>', 'max messages (default 20, or 200 with --goal)')
         .option(
           '--goal <text>',
@@ -127,6 +130,7 @@ export const messageCommand = new Command('message')
         .argument('[chat]', 'chat name as shown in KakaoTalk, taken literally')
         .argument('[text]', 'message text')
         .option('--self', 'your own chat (나와의 채팅) instead of a named chat')
+        .option('--channel', 'require an exact KakaoTalk Channel with visible channel identity')
         .option('--yes', 'confirm sending from the real account'),
     ).action(sendAction),
   )
@@ -139,6 +143,7 @@ export const messageCommand = new Command('message')
         .argument('[chat]', 'chat name as shown in KakaoTalk, taken literally')
         .argument('[path]', 'file to send, at most 20 MiB')
         .option('--self', 'your own chat (나와의 채팅) instead of a named chat')
+        .option('--channel', 'require an exact KakaoTalk Channel with visible channel identity')
         .option('--caption <text>', 'text sent as its own message after the file is confirmed')
         .option('--yes', 'confirm sending from the real account'),
     ).action(sendFileAction),

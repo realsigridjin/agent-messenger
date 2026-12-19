@@ -31,6 +31,19 @@ const requested = (target: ChatTarget) => (typeof target === 'string' ? { reques
 function fakeClient(log: string[], delay = 0) {
   return () => ({
     usage,
+    async channel(action: string, name: string, identity?: string) {
+      log.push(JSON.stringify({ action, name, identity }))
+      return { name, state: 'profile' as const, attempted: false, evidence: 'Business profile' }
+    },
+    async explore(goal: string) {
+      log.push(`explore:${goal}`)
+      return {
+        scope: 'desktop' as const,
+        state: 'not_visible' as const,
+        evidence: 'No match on this tab',
+        available: [],
+      }
+    },
     async listChats(limit: number, query?: string) {
       log.push(query === undefined ? `list:${limit}:start` : `search:${query}:${limit}`)
       await Bun.sleep(delay)
@@ -101,7 +114,7 @@ function fakeClient(log: string[], delay = 0) {
         chat: resolved,
         ...requested(target),
         complete: true,
-        ...(goal === undefined ? {} : { stopped_because: 'goal_answered', bubbles_read: 2 }),
+        ...(goal === undefined ? {} : { stopped_because: 'goal_answered' as const, bubbles_read: 2 }),
         messages: [
           { sender: 'me', text: 'hi', time: null },
           { sender: resolved, text: 'reply', time: 'PM 3:50' },
@@ -135,6 +148,10 @@ describe('createReadApi', () => {
       allowSend: true,
       now: () => resetAt.getTime() - 3_600_000,
       modelStatus: () => ({
+        model: 'desktop-model',
+        effort: 'high',
+        fallbackEffort: null,
+        watchEffort: 'low',
         rateLimitedUntil: resetAt.toISOString(),
         fallback: null,
         watchModel: 'openrouter:openai/gpt-6.1-terra',
@@ -160,12 +177,67 @@ describe('createReadApi', () => {
       busy: false,
       pending: 0,
       send: true,
+      model: 'desktop-model',
+      effort: 'high',
+      fallbackEffort: null,
+      watchEffort: 'low',
       rateLimitedUntil: '2026-12-07T09:00:00.000Z',
       fallback: null,
       watchModel: 'openrouter:openai/gpt-6.1-terra',
     })
     const plain = createReadApi({ token: TOKEN, createClient: fakeClient([]) })
     expect((await (await plain(new Request('http://x/health'))).json()).watchModel).toBeNull()
+  })
+
+  it('serves a bounded navigation goal without granting write tools', async () => {
+    const log: string[] = []
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    for (const body of [{}, { goal: ' ' }, { goal: 'a\nb' }, { goal: 'read', text: 'submit' }]) {
+      expect((await api(post('/explore', body))).status).toBe(400)
+    }
+    const response = await api(post('/explore', { goal: 'What does the current search cover?' }))
+    expect(response.status).toBe(200)
+    expect((await response.json()).data).toMatchObject({ scope: 'desktop', state: 'not_visible' })
+    expect(log).toEqual(['explore:What does the current search cover?'])
+  })
+
+  it('accepts only scoped Channel actions and requires a write-enabled server for additions', async () => {
+    const log: string[] = []
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    const add = { action: 'add', name: 'Stationery', identity: 'Independent publisher' }
+    for (const body of [
+      {},
+      { action: 'add', name: add.name },
+      { ...add, name: '' },
+      { ...add, identity: ' ' },
+      { ...add, action: 'send' },
+      { ...add, text: 'wrong' },
+    ]) {
+      expect((await api(post('/channel', body))).status).toBe(400)
+    }
+    expect((await api(post('/channel', add))).status).toBe(403)
+    expect(log).toEqual([])
+    for (const action of ['inspect', 'open']) {
+      expect((await api(post('/channel', { action, name: add.name }))).status).toBe(200)
+    }
+    const write = createReadApi({ token: TOKEN, createClient: fakeClient(log), allowSend: true })
+    expect((await write(post('/channel', add))).status).toBe(200)
+    expect(log.map((row) => JSON.parse(row))).toEqual([
+      { action: 'inspect', name: add.name },
+      { action: 'open', name: add.name },
+      add,
+    ])
+    const pending = createReadApi({
+      token: TOKEN,
+      createClient: () => ({
+        ...fakeClient(log)(),
+        async channel() {
+          return { name: add.name, state: 'unconfirmed' as const, evidence: 'lost view', attempted: true }
+        },
+      }),
+      allowSend: true,
+    })
+    expect((await pending(post('/channel', add))).status).toBe(409)
   })
 
   it('creates a watch client only for /chats with purpose watch, and rejects any other purpose', async () => {
@@ -191,6 +263,32 @@ describe('createReadApi', () => {
     expect(log).toEqual(['list:5:start', 'list:5:end', 'unread:20', 'list:5:start', 'list:5:end', 'read:꽃집:20'])
   })
 
+  it('keeps an explicit channel separate from a friend and self, and rejects mixed targets', async () => {
+    const targets: ChatTarget[] = []
+    const api = createReadApi({
+      token: TOKEN,
+      allowSend: true,
+      createClient: () => ({
+        ...fakeClient([])(),
+        async sendMessage(target, text) {
+          targets.push(target)
+          return { chat: '벚꽃', text, sent: true, observed: text }
+        },
+      }),
+    })
+    for (const bad of [
+      { channel: ' ' },
+      { channel: '책\n방' },
+      { channel: 7 },
+      { channel: '벚꽃', chat: '벚꽃' },
+      { channel: '벚꽃', self: true },
+    ]) {
+      expect((await api(post('/send', { ...bad, text: 'q' }))).status).toBe(400)
+    }
+    expect((await api(post('/send', { channel: '벚꽃', text: 'q' }))).status).toBe(200)
+    expect(targets).toEqual([{ channel: '벚꽃' }])
+  })
+
   it('refuses to send unless sending is enabled', async () => {
     const log: string[] = []
     const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
@@ -199,6 +297,28 @@ describe('createReadApi', () => {
     expect((await res.json()).code).toBe('send_disabled')
     expect((await api(post('/messages/send', { chat: 'a', text: 'b' }))).status).toBe(404)
     expect(log).toEqual([])
+  })
+
+  it('keeps the pre-submission stage on typed failures, never inferring it from prose', async () => {
+    for (const beforeSubmission of ['open_chat', undefined] as const) {
+      const api = createReadApi({
+        token: TOKEN,
+        allowSend: true,
+        createClient: () => ({
+          ...fakeClient([])(),
+          async sendMessage() {
+            const error = new KakaoDesktopError('No chat was opened.', 'task_failed')
+            error.beforeSubmission = beforeSubmission
+            throw error
+          },
+        }),
+      })
+      const response = await api(post('/send', { chat: 'Studio', text: 'hello' }))
+      expect(response.status).toBe(502)
+      const body = await response.json()
+      expect(body.stage).toBe(beforeSubmission)
+      expect(body.delivery).toBe(beforeSubmission ? 'not_attempted' : undefined)
+    }
   })
 
   it('sends one message when enabled, validates text, maps rate limits to 429', async () => {

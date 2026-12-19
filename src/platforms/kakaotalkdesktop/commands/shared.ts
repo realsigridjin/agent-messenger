@@ -34,7 +34,7 @@ const MAX_GOAL_CHARS = 300
 export function parseGoal(raw: unknown): string | undefined {
   if (raw === undefined) return undefined
   const goal = typeof raw === 'string' ? raw.trim() : ''
-  if (goal === '' || goal.length > MAX_GOAL_CHARS || /[\r\n]/.test(goal)) {
+  if (goal === '' || goal.length > MAX_GOAL_CHARS || goal.includes('\r') || goal.includes('\n')) {
     throw new KakaoDesktopError(`goal must be 1-${MAX_GOAL_CHARS} characters on one line.`, 'invalid_option')
   }
   return goal
@@ -96,6 +96,12 @@ export function resolveModel(flag: string | undefined, env: NodeJS.ProcessEnv = 
   return flag || env.KAKAOTALK_DESKTOP_MODEL || DEFAULT_MODEL
 }
 
+export function resolveEffort(env: NodeJS.ProcessEnv = process.env): 'low' | 'medium' | 'high' {
+  const effort = env.KAKAOTALK_DESKTOP_EFFORT?.trim() || 'low'
+  if (effort === 'low' || effort === 'medium' || effort === 'high') return effort
+  throw new KakaoDesktopError('KAKAOTALK_DESKTOP_EFFORT must be low, medium or high.', 'invalid_option')
+}
+
 export interface OpenRouterConfig {
   apiKey: string
   model: string
@@ -145,6 +151,10 @@ export function resolveWatchModel(env: NodeJS.ProcessEnv = process.env): OpenRou
 const providerLimit = new ProviderLimit()
 
 export interface ModelStatus {
+  model: string
+  effort: ReturnType<typeof resolveEffort>
+  fallbackEffort: string | null
+  watchEffort: string | null
   /** When Anthropic serves model calls again, while it refuses them. */
   rateLimitedUntil: string | null
   fallback: string | null
@@ -152,10 +162,14 @@ export interface ModelStatus {
   watchModel: string | null
 }
 
-export function modelStatus(env: NodeJS.ProcessEnv = process.env, now = Date.now()): ModelStatus {
+export function modelStatus(env: NodeJS.ProcessEnv = process.env, now = Date.now(), model?: string): ModelStatus {
   const fallback = resolveFallback(env)
   const watch = resolveWatchModel(env)
   return {
+    model: resolveModel(model, env),
+    effort: resolveEffort(env),
+    fallbackEffort: fallback?.effort ?? null,
+    watchEffort: watch?.effort ?? null,
     rateLimitedUntil: providerLimit.until(now)?.toISOString() ?? null,
     fallback: fallback ? openRouterName(fallback) : null,
     watchModel: watch ? openRouterName(watch) : null,
@@ -193,6 +207,7 @@ export function createClient(options: CommonOptions, purpose?: TaskPurpose): Kak
   const agent = new ComputerAgent(messages, desktop, {
     systemPrefix: auth.systemPrefix,
     model: resolveModel(options.model),
+    effort: resolveEffort(),
     maxSteps: parsePositiveInt(options.maxSteps, 20, '--max-steps'),
     onAction: options.verbose
       ? (name, input) => process.stderr.write(`[action] ${name} ${JSON.stringify(input)}\n`)

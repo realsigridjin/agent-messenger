@@ -32,6 +32,25 @@ function lastToolResults(req: Anthropic.MessageCreateParamsNonStreaming): Anthro
 }
 
 describe('ComputerAgent', () => {
+  it('includes the selected model and effort in each computer-use turn', async () => {
+    const client = new ScriptedClient([
+      reply([toolUse('screenshot', {})]),
+      reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)]),
+    ])
+    const agent = new ComputerAgent(client, new FakeDesktop(), {
+      model: 'vision-model',
+      effort: 'high',
+      pacer: pacer(),
+      sleep: noSleep,
+    })
+    await agent.run(task())
+    expect(client.requests).toHaveLength(2)
+    for (const req of client.requests) {
+      expect(req.model).toBe('vision-model')
+      expect(req.output_config).toEqual({ effort: 'high' })
+    }
+  })
+
   it('sends the toolset, a strict finish tool and the first screenshot', async () => {
     const client = new ScriptedClient([
       reply([toolUse('finish', { success: true, note: '', result: { value: 'x' } }, null)]),

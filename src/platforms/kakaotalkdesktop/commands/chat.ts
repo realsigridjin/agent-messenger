@@ -4,6 +4,7 @@ import { handleError } from '@/shared/utils/error-handler'
 import { formatOutput } from '@/shared/utils/output'
 import { warn } from '@/shared/utils/stderr'
 
+import { channelActions, type ChannelAction } from '../channel'
 import { KakaoDesktopError } from '../types'
 import { createClient, parsePositiveInt, withUsage, type CommonOptions } from './shared'
 
@@ -24,6 +25,37 @@ async function listAction(
           : await client.listChats(limit)
     console.log(formatOutput(withUsage(client, chats, options.verbose), options.pretty))
     process.exit(0)
+  } catch (error) {
+    handleError(error as Error)
+  }
+}
+
+async function channelAction(
+  action: ChannelAction,
+  name: string,
+  options: CommonOptions & { identity?: string; yes?: boolean },
+) {
+  try {
+    if (!channelActions.includes(action)) throw new KakaoDesktopError('Choose inspect, add, or open.', 'invalid_option')
+    if (action === 'add' && !options.yes) {
+      throw new KakaoDesktopError(
+        'Adding a Channel changes the account. Check its identity and pass --yes.',
+        'confirmation_required',
+      )
+    }
+    const client = createClient(options)
+    const result = await client.channel(action, name, options.identity)
+    console.log(formatOutput(withUsage(client, result, options.verbose), options.pretty))
+    if (result.state === 'unconfirmed') process.exit(2)
+  } catch (error) {
+    handleError(error as Error)
+  }
+}
+
+async function exploreAction(goal: string, options: CommonOptions): Promise<void> {
+  try {
+    const client = createClient(options)
+    console.log(formatOutput(withUsage(client, await client.explore(goal), options.verbose), options.pretty))
   } catch (error) {
     handleError(error as Error)
   }
@@ -66,6 +98,23 @@ const common = (cmd: Command) =>
 
 export const chatCommand = new Command('chat')
   .description('Chats on the KakaoTalk desktop app')
+  .addCommand(
+    common(
+      new Command('channel')
+        .description('Inspect a Channel, add a verified business, or open its chat without sending')
+        .argument('<action>', 'inspect, add, or open')
+        .argument('<name>', 'exact Channel name')
+        .option('--identity <details>', 'public business details to verify on screen, required for add')
+        .option('--yes', 'confirm the account owner requested this Channel addition'),
+    ).action(channelAction),
+  )
+  .addCommand(
+    common(
+      new Command('explore')
+        .description('Inspect the desktop UI without sending or changing account settings')
+        .argument('<goal>'),
+    ).action(exploreAction),
+  )
   .addCommand(
     common(
       new Command('list')

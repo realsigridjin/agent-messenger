@@ -41,6 +41,8 @@ export class KakaoDesktopError extends Error {
   resetAt?: Date
   /** With `step_limit`: the budget, the steps used and the screen at the end. */
   details?: StepLimitDetails
+  /** Set only by a stage which cannot have typed a draft or submitted anything. */
+  beforeSubmission?: 'open_chat'
 
   constructor(
     message: string,
@@ -63,6 +65,8 @@ export class KakaoDesktopError extends Error {
     candidates?: string[]
     resetAt?: string
     details?: StepLimitDetails
+    delivery?: 'not_attempted'
+    stage?: 'open_chat'
   } {
     return {
       error: this.message,
@@ -71,6 +75,7 @@ export class KakaoDesktopError extends Error {
       ...(this.candidates ? { candidates: this.candidates } : {}),
       ...(this.resetAt ? { resetAt: this.resetAt.toISOString() } : {}),
       ...(this.details ? { details: this.details } : {}),
+      ...(this.beforeSubmission ? { delivery: 'not_attempted' as const, stage: this.beforeSubmission } : {}),
     }
   }
 }
