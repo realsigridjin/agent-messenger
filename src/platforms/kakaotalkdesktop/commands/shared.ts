@@ -34,7 +34,7 @@ const MAX_GOAL_CHARS = 300
 export function parseGoal(raw: unknown): string | undefined {
   if (raw === undefined) return undefined
   const goal = typeof raw === 'string' ? raw.trim() : ''
-  if (goal === '' || goal.length > MAX_GOAL_CHARS || /[\r\n]/.test(goal)) {
+  if (goal === '' || goal.length > MAX_GOAL_CHARS || goal.includes('\r') || goal.includes('\n')) {
     throw new KakaoDesktopError(`goal must be 1-${MAX_GOAL_CHARS} characters on one line.`, 'invalid_option')
   }
   return goal

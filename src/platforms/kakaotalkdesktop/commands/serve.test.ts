@@ -31,6 +31,15 @@ const requested = (target: ChatTarget) => (typeof target === 'string' ? { reques
 function fakeClient(log: string[], delay = 0) {
   return () => ({
     usage,
+    async explore(goal: string) {
+      log.push(`explore:${goal}`)
+      return {
+        scope: 'desktop' as const,
+        state: 'not_visible' as const,
+        evidence: 'No match on this tab',
+        available: [],
+      }
+    },
     async listChats(limit: number, query?: string) {
       log.push(query === undefined ? `list:${limit}:start` : `search:${query}:${limit}`)
       await Bun.sleep(delay)
@@ -176,6 +185,18 @@ describe('createReadApi', () => {
     expect((await (await plain(new Request('http://x/health'))).json()).watchModel).toBeNull()
   })
 
+  it('serves a bounded navigation goal without granting write tools', async () => {
+    const log: string[] = []
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    for (const body of [{}, { goal: ' ' }, { goal: 'a\nb' }, { goal: 'read', text: 'submit' }]) {
+      expect((await api(post('/explore', body))).status).toBe(400)
+    }
+    const response = await api(post('/explore', { goal: 'What does the current search cover?' }))
+    expect(response.status).toBe(200)
+    expect((await response.json()).data).toMatchObject({ scope: 'desktop', state: 'not_visible' })
+    expect(log).toEqual(['explore:What does the current search cover?'])
+  })
+
   it('creates a watch client only for /chats with purpose watch, and rejects any other purpose', async () => {
     const log: string[] = []
     const purposes: unknown[] = []
@@ -197,6 +218,32 @@ describe('createReadApi', () => {
     }
     expect(purposes).toEqual(['watch', 'watch', undefined, undefined])
     expect(log).toEqual(['list:5:start', 'list:5:end', 'unread:20', 'list:5:start', 'list:5:end', 'read:꽃집:20'])
+  })
+
+  it('keeps an explicit channel separate from a friend and self, and rejects mixed targets', async () => {
+    const targets: ChatTarget[] = []
+    const api = createReadApi({
+      token: TOKEN,
+      allowSend: true,
+      createClient: () => ({
+        ...fakeClient([])(),
+        async sendMessage(target, text) {
+          targets.push(target)
+          return { chat: '벚꽃', text, sent: true, observed: text }
+        },
+      }),
+    })
+    for (const bad of [
+      { channel: ' ' },
+      { channel: '책\n방' },
+      { channel: 7 },
+      { channel: '벚꽃', chat: '벚꽃' },
+      { channel: '벚꽃', self: true },
+    ]) {
+      expect((await api(post('/send', { ...bad, text: 'q' }))).status).toBe(400)
+    }
+    expect((await api(post('/send', { channel: '벚꽃', text: 'q' }))).status).toBe(200)
+    expect(targets).toEqual([{ channel: '벚꽃' }])
   })
 
   it('refuses to send unless sending is enabled', async () => {

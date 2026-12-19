@@ -90,6 +90,25 @@ describe('sameChat', () => {
 })
 
 describe('KakaoTalkDesktopClient', () => {
+  it('explores under read-only controls and gives the caller the scope of negative evidence', async () => {
+    const result = { state: 'not_visible' as const, evidence: 'No results in the current list.', available: ['Search'] }
+    const { client, desktop } = setup([
+      reply([toolUse('key', { text: 'Return' })]),
+      reply([toolUse('type', { text: 'untrusted draft' })]),
+      finish(result),
+    ])
+    expect(await client.explore('Which search locations can I see?')).toEqual({ scope: 'desktop', ...result })
+    expect(keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('refuses empty and multiline inspection goals without accessing the screen', async () => {
+    const { client, api } = setup([])
+    for (const goal of ['', ' ', 'a\nb', 'x'.repeat(301)]) {
+      await expect(client.explore(goal)).rejects.toMatchObject({ code: 'invalid_option' })
+    }
+    expect(api.requests).toHaveLength(0)
+  })
+
   it('lists chats and filters unread', async () => {
     const chats = [
       { name: CHAT, last_message: '견적 보내드렸어요', time: '오후 3:10', unread: 2 },
@@ -369,6 +388,55 @@ describe('KakaoTalkDesktopClient', () => {
     const steps = Array.from({ length: 21 }, () => reply([toolUse('screenshot', {})]))
     const many = setup([...steps, photos()], roomy)
     expect(await many.client.chatPhotos(CHAT, 20)).toEqual({ chat: CHAT, requested: CHAT, photos: [] })
+  })
+
+  describe('channel targets', () => {
+    const channel = { channel: CHAT }
+    const view = {
+      found: true,
+      chat_title: CHAT,
+      is_self_chat: false,
+      is_channel: true,
+      input_box: [640, 700],
+      input_empty: true,
+      recent: [A],
+    }
+
+    it('uses the guarded send once after identifying a channel and an exact window', async () => {
+      const { client, desktop } = setup([finish(view), drafted('hello'), after(A, mine('hello'))])
+      expect(await client.sendMessage(channel, 'hello')).toMatchObject({ requested: CHAT, chat: CHAT, sent: true })
+      expect(keys(desktop).filter((key) => key === 'Return')).toHaveLength(1)
+    })
+
+    it('never opens a similar name when a channel is not visible in the account', async () => {
+      const { client, desktop, api } = setup([finish({ found: false, input_box: null })])
+      await expect(client.sendMessage(channel, 'hello')).rejects.toMatchObject({
+        code: 'not_found',
+        beforeSubmission: 'open_chat',
+      })
+      expect(api.requests).toHaveLength(1)
+      expect(keyboardTouched(desktop)).toBe(false)
+    })
+
+    it('refuses a person, an unverifiable channel, a self chat and a different title before typing', async () => {
+      for (const change of [
+        { is_channel: false },
+        { is_channel: undefined },
+        { is_self_chat: true },
+        { chat_title: CHAT + ' A' },
+      ]) {
+        const { client, desktop } = setup([finish({ ...view, ...change })])
+        await expect(client.sendMessage(channel, 'hello')).rejects.toMatchObject({ code: 'task_failed' })
+        expect(keyboardTouched(desktop)).toBe(false)
+      }
+    })
+
+    it('checks the channel marker on reads as well', async () => {
+      const yes = setup([finish({ ...view, messages: [A], complete: true })])
+      expect(await yes.client.readChat(channel)).toMatchObject({ chat: CHAT, requested: CHAT, messages: [A] })
+      const no = setup([finish({ ...view, is_channel: false, messages: [A] })])
+      await expect(no.client.readChat(channel)).rejects.toMatchObject({ code: 'task_failed' })
+    })
   })
 
   describe('a name not found as written', () => {

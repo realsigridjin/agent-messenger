@@ -29,6 +29,15 @@ async function listAction(
   }
 }
 
+async function exploreAction(goal: string, options: CommonOptions): Promise<void> {
+  try {
+    const client = createClient(options)
+    console.log(formatOutput(withUsage(client, await client.explore(goal), options.verbose), options.pretty))
+  } catch (error) {
+    handleError(error as Error)
+  }
+}
+
 async function createAction(
   options: CommonOptions & { member: string[]; text?: string; dryRun?: boolean; yes?: boolean },
 ): Promise<void> {
@@ -66,6 +75,13 @@ const common = (cmd: Command) =>
 
 export const chatCommand = new Command('chat')
   .description('Chats on the KakaoTalk desktop app')
+  .addCommand(
+    common(
+      new Command('explore')
+        .description('Inspect the desktop UI without sending or changing account settings')
+        .argument('<goal>'),
+    ).action(exploreAction),
+  )
   .addCommand(
     common(
       new Command('list')
