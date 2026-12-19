@@ -30,12 +30,14 @@ export async function searchDirectory(
   navigation: NavigationStep[],
 ): Promise<string | undefined> {
   const { desktop } = driver
-  const focused = async () => sameWindow(dialog, await desktop.activeWindow())
   const changed = 'The directory window or its target changed.'
   let selected = false
   let typed = false
   for (;;) {
-    if (!(await focused())) return changed
+    const current = await desktop.activeWindow()
+    if (!current || current.id !== dialog.id || current.name !== dialog.name) return changed
+    if (!selected && !typed && !sameWindow(dialog, current)) return changed
+    const focused = async () => sameWindow(current, await desktop.activeWindow())
     const next = typed
       ? 'Locate search if enabled, or report results if already visible. Read the ID back exactly.'
       : selected
@@ -64,7 +66,7 @@ export async function searchDirectory(
     )
       return changed
     const [x, y] = framePoint(point.data, target.frame)
-    const covered = async () => !sameWindow(dialog, await desktop.windowAt(x, y))
+    const covered = async () => !sameWindow(current, await desktop.windowAt(x, y))
     if (!(await focused()) || (await covered())) return changed
     const check = await driver.run({
       instruction: `${purpose} Independently identify the control at screenshot pixels ${JSON.stringify(point.data)}. Set safe only if that one click is purely for directory lookup and has no other effect.`,
@@ -86,19 +88,19 @@ export async function searchDirectory(
     await desktop.click(x, y, 'left', 1)
     navigation.push(control === 'tab' ? 'id_tab_clicked' : control === 'field' ? 'id_field_clicked' : 'search_clicked')
     await driver.sleep(500)
+    if (control === 'tab') {
+      selected = true
+      continue
+    }
     if (!(await focused())) return changed
     if (control === 'search') {
       await driver.sleep(800)
       return (await focused()) ? undefined : changed
     }
-    if (control === 'tab') {
-      selected = true
-    } else {
-      if ((await covered()) || !(await focused())) return changed
-      await desktop.typeText(id)
-      navigation.push('id_entered')
-      typed = true
-      await driver.sleep(800)
-    }
+    if ((await covered()) || !(await focused())) return changed
+    await desktop.typeText(id)
+    navigation.push('id_entered')
+    typed = true
+    await driver.sleep(800)
   }
 }

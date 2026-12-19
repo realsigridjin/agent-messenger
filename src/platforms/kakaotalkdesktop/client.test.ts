@@ -113,7 +113,7 @@ describe('Channel controls', () => {
     const id = '@스튜디오'
     const launch = [
       finish({ center: [1270, 40], evidence: 'Directory launcher' }),
-      finish({ opens_menu: true, can_commit: false, evidence: 'It just opens a directory.' }),
+      finish({ effect: 'open_requested_dialog', can_commit: false, evidence: 'It opens a separate directory dialog.' }),
     ]
     const locate = (control: string, value: string | null = null) =>
       finish({ control, center: [200, 190], value, evidence: 'Visible in the ID search panel.' })
@@ -159,7 +159,10 @@ describe('Channel controls', () => {
       expect(routes[2]).toEqual(routes[0])
     })
     it('distinguishes an unsafe launcher from a tab switch that did not take effect', async () => {
-      const unsafe = session([launch[0], finish({ opens_menu: true, can_commit: true, evidence: 'Quick add.' })])
+      const unsafe = session([
+        launch[0],
+        finish({ effect: 'open_requested_dialog', can_commit: true, evidence: 'Quick add.' }),
+      ])
       expect(await unsafe.client.channel('add', CHAT, details, id)).toMatchObject({
         state: 'blocked',
         attempted: false,
@@ -192,6 +195,29 @@ describe('Channel controls', () => {
       expect(await client.channel('inspect', CHAT, details, id)).toMatchObject({ state: 'blocked' })
       expect(clicks()).toHaveLength(1)
       expect(desktop.calls.some((c) => c.op === 'typeText')).toBe(false)
+    })
+    it('rechecks the same dialog after a tab layout change and refuses a replaced window', async () => {
+      for (const next of [
+        { ...dialog, height: 500 },
+        { ...dialog, id: 'replacement' },
+        { ...dialog, name: 'Draft' },
+      ]) {
+        const { client, desktop, clicks } = directory([...tab, ...field, ...search, finish(profile)])
+        const click = desktop.click.bind(desktop)
+        desktop.click = async (...args) => {
+          await click(...args)
+          if (clicks().length === 2) {
+            desktop.active = [next]
+            desktop.windows = [next, MAIN_WINDOW]
+          }
+        }
+        const same = next.id === dialog.id && next.name === dialog.name
+        expect(await client.channel('inspect', CHAT, details, id)).toMatchObject({
+          state: same ? 'profile' : 'blocked',
+          attempted: false,
+        })
+        expect(desktop.calls.filter((c) => c.op === 'typeText')).toHaveLength(same ? 1 : 0)
+      }
     })
     it('refuses to paste into a different window after clicking a verified field', async () => {
       const { client, desktop, clicks } = directory(field)
@@ -355,7 +381,7 @@ describe('Channel controls', () => {
 
 describe('KakaoTalkDesktopClient', () => {
   const launcher = { center: [1270, 40], evidence: 'A menu launcher on the main toolbar.' }
-  const verified = { opens_menu: true, can_commit: false, evidence: 'Opens a chooser without confirming.' }
+  const verified = { effect: 'open_requested_menu', can_commit: false, evidence: 'Opens a chooser without confirming.' }
   const inspected = {
     state: 'observed' as const,
     evidence: 'This chooser has two tabs.',
@@ -382,6 +408,19 @@ describe('KakaoTalkDesktopClient', () => {
     }
   })
 
+  it('recognizes a requested panel and refuses unrelated or uncertain views even without a commit', async () => {
+    for (const effect of ['open_requested_panel', 'other', 'uncertain']) {
+      const ok = effect === 'open_requested_panel'
+      const { client, desktop } = setup([finish(launcher), finish({ ...verified, effect }), finish(inspected)])
+      desktop.windows = [MAIN_WINDOW]
+      desktop.active = [MAIN_WINDOW]
+      const result = await client.explore('Inspect the opened search view', true)
+      expect(result.state).toBe(ok ? 'observed' : 'blocked')
+      expect(result.navigation).toEqual(ok ? ['launcher_clicked'] : [])
+      expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(ok ? 1 : 0)
+      if (!ok) expect(result.evidence).toContain(effect)
+    }
+  })
   it('refuses an unverified launcher, overlay, shifted window or non-toolbar target before any click', async () => {
     for (const center of [null, [], [1270, 10], [1270, 300], [1270, 40.2], [1280, 40], [-1, 40], [10, 40]]) {
       const { client, desktop } = setup([finish({ ...launcher, center })])
@@ -393,7 +432,11 @@ describe('KakaoTalkDesktopClient', () => {
     for (const scenario of ['commit', 'not-menu', 'moved', 'overlay', 'changed focus']) {
       const { client, desktop } = setup([
         finish(launcher),
-        finish({ ...verified, opens_menu: scenario !== 'not-menu', can_commit: scenario === 'commit' }),
+        finish({
+          ...verified,
+          effect: scenario === 'not-menu' ? 'other' : verified.effect,
+          can_commit: scenario === 'commit',
+        }),
       ])
       const cover = { ...MAIN_WINDOW, name: 'Another window', id: 'cover' }
       desktop.windows = scenario === 'overlay' ? [cover, MAIN_WINDOW] : [MAIN_WINDOW]
