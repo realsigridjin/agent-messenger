@@ -42,7 +42,13 @@ function sameFrame(a: KakaoDesktopFrame, b: KakaoDesktopFrame) {
   return a.scale === b.scale && a.screenWidth === b.screenWidth && a.screenHeight === b.screenHeight
 }
 
-async function submitLookup(driver: GroupDriver, typed: EnteredId, id: string, navigation: NavigationStep[]) {
+async function submitLookup(
+  driver: GroupDriver,
+  typed: EnteredId,
+  id: string,
+  firstValue: string,
+  navigation: NavigationStep[],
+) {
   const { desktop } = driver
   const [x, y] = framePoint(typed.field, typed.frame)
   const anchored = async () => {
@@ -69,9 +75,23 @@ async function submitLookup(driver: GroupDriver, typed: EnteredId, id: string, n
     observeOnly: true,
   })
   const v = check.result
-  if (v.state !== 'pending_id_lookup' || !v.focused || v.can_commit || v.value !== id)
+  if (
+    v.state !== 'pending_id_lookup' ||
+    !v.focused ||
+    v.can_commit ||
+    !v.value ||
+    (v.value !== id && firstValue !== id)
+  )
     return `Directory input review (${v.state}, focused=${v.focused}, can_commit=${v.can_commit}). ${v.evidence}`
   if (!sameFrame(typed.frame, check.frame) || !(await anchored())) return changed
+  if (firstValue !== v.value) {
+    if (!desktop.verifyFocusedText) return 'The directory readings disagree and no field comparison is available.'
+    const copy = await desktop.verifyFocusedText(id, anchored).catch(() => 'unavailable')
+    if (copy === 'mismatch') return 'The copied directory field differs from the published ID. Nothing was submitted.'
+    if (copy !== 'match') return 'Could not verify a fresh copy of the directory field. Nothing was submitted.'
+    if (!(await anchored())) return changed
+    navigation.push('id_copy_verified')
+  }
   try {
     await desktop.key('Return')
   } catch {
@@ -115,12 +135,14 @@ export async function searchDirectory(
     })
     const { control, value, evidence } = target.result
     if (control === 'blocked') return evidence
+    if (typed && control === 'input_only') {
+      if (!value || (value !== id && !desktop.verifyFocusedText))
+        return 'The exact published ID could not be read back. ' + evidence
+      if (!sameWindow(typed.window, current) || !sameFrame(typed.frame, target.frame)) return changed
+      return submitLookup(driver, typed, id, value, navigation)
+    }
     if (typed && value !== id) return 'The exact published ID could not be read back. ' + evidence
     if (typed && control === 'results') return (await focused()) ? undefined : changed
-    if (typed && control === 'input_only') {
-      if (!sameWindow(typed.window, current) || !sameFrame(typed.frame, target.frame)) return changed
-      return submitLookup(driver, typed, id, navigation)
-    }
     const expected = typed
       ? control === 'search'
       : (control === 'field' && value === '') || (!selected && control === 'tab')

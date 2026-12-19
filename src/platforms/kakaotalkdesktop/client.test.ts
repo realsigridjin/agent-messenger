@@ -194,6 +194,79 @@ describe('Channel controls', () => {
       expect(clicks()).toHaveLength(2)
       expect(api.requests).toHaveLength(6)
     })
+    it('resolves one conflicting visual reading only with a fresh exact field copy before lookup', async () => {
+      for (const [first, second] of [
+        [id, '@스튜디오오'],
+        ['@스튜더오', id],
+      ] as const) {
+        const { client, desktop, clicks } = directory([
+          ...field,
+          locate('input_only', first),
+          finish({ ...idle, value: second }),
+          finish({ ...profile, channel: false }),
+        ])
+        const checks: string[] = []
+        desktop.verifyFocusedText = async (expected, anchored) => {
+          expect(await anchored()).toBe(true)
+          checks.push(expected)
+          return 'match'
+        }
+        const result = await client.channel('add', CHAT, details, id)
+        expect(result).toMatchObject({ state: 'ambiguous', attempted: false })
+        expect(result.navigation?.slice(-3)).toEqual(['id_copy_verified', 'lookup_submitted', 'dialog_closed'])
+        expect(checks).toEqual([id])
+        expect(clicks()).toHaveLength(2)
+        expect(desktop.calls.filter((c) => c.op === 'typeText')).toHaveLength(1)
+        expect(desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])).toEqual(['Return', 'Escape'])
+      }
+    })
+    it('blocks a stale or different copy, copy failure, or loss of focus during readback without a retry', async () => {
+      for (const problem of ['mismatch', 'unavailable', 'error', 'focus', 'cover', 'pointer'] as const) {
+        const { client, desktop, clicks } = directory([...field, locate('input_only', id + '2'), finish(idle)])
+        let checks = 0
+        desktop.verifyFocusedText = async () => {
+          checks++
+          if (problem === 'error') throw new Error('unrelated contents')
+          if (problem === 'focus') desktop.active = [MAIN_WINDOW]
+          if (problem === 'cover') desktop.windows.unshift({ ...dialog, id: 'another' })
+          if (problem === 'pointer') desktop.pointer = [0, 0]
+          return problem === 'mismatch' || problem === 'unavailable' ? problem : 'match'
+        }
+        const result = await client.channel('add', CHAT, details, id)
+        expect(result).toMatchObject({ state: 'blocked', attempted: false })
+        expect(checks).toBe(1)
+        expect(result.evidence).not.toContain('unrelated contents')
+        expect(result.navigation).not.toContain('lookup_submitted')
+        expect(clicks()).toHaveLength(2)
+        expect(desktop.calls.some((c) => c.op === 'key' && c.args[0] === 'Return')).toBe(false)
+      }
+    })
+    it('does not copy outside the pending lookup or when neither reading confirms the published ID', async () => {
+      for (const change of [
+        { value: id + '2' },
+        { value: null },
+        { value: '' },
+        { focused: false },
+        { state: 'result_or_action' },
+        { state: 'other' },
+        { state: 'uncertain' },
+        { can_commit: true },
+      ]) {
+        const { client, desktop } = directory([
+          ...field,
+          locate('input_only', id + '2'),
+          finish({ ...idle, ...change }),
+        ])
+        let checks = 0
+        desktop.verifyFocusedText = async () => {
+          checks++
+          return 'match'
+        }
+        expect(await client.channel('add', CHAT, details, id)).toMatchObject({ state: 'blocked', attempted: false })
+        expect(checks).toBe(0)
+        expect(desktop.calls.some((c) => c.op === 'key' && c.args[0] === 'Return')).toBe(false)
+      }
+    })
     it('requires two exact readings and refuses a selected result, default action or uncertain input', async () => {
       for (const steps of [
         [locate('input_only', 'different')],
