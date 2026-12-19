@@ -5,6 +5,7 @@ import { basename, join } from 'node:path'
 import { z } from 'zod'
 
 import { checkAttachment, type KakaoDesktopAttachment } from './attachment'
+import { channelOperation, type ChannelAction } from './channel'
 import { DEFAULT_MAX_STEPS, isMainWindow, type AgentTask, type ComputerAgent } from './computer-agent'
 import type { DesktopController, DesktopWindow } from './controller'
 import { closeWindow, openGroup, parseMembers, type GroupDriver } from './group'
@@ -226,6 +227,10 @@ export class KakaoTalkDesktopClient {
 
   private run<T>(task: AgentTask<T>) {
     return this.agent.run(task)
+  }
+
+  async channel(action: ChannelAction, name: string, identity?: string) {
+    return this.lock.withLock(() => channelOperation(this.driver, { action, name, identity }))
   }
 
   async explore(goal: string) {

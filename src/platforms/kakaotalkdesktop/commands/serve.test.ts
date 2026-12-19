@@ -31,6 +31,10 @@ const requested = (target: ChatTarget) => (typeof target === 'string' ? { reques
 function fakeClient(log: string[], delay = 0) {
   return () => ({
     usage,
+    async channel(action: string, name: string, identity?: string) {
+      log.push(JSON.stringify({ action, name, identity }))
+      return { name, state: 'profile' as const, attempted: false, evidence: 'Business profile' }
+    },
     async explore(goal: string) {
       log.push(`explore:${goal}`)
       return {
@@ -195,6 +199,45 @@ describe('createReadApi', () => {
     expect(response.status).toBe(200)
     expect((await response.json()).data).toMatchObject({ scope: 'desktop', state: 'not_visible' })
     expect(log).toEqual(['explore:What does the current search cover?'])
+  })
+
+  it('accepts only scoped Channel actions and requires a write-enabled server for additions', async () => {
+    const log: string[] = []
+    const api = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    const add = { action: 'add', name: 'Stationery', identity: 'Independent publisher' }
+    for (const body of [
+      {},
+      { action: 'add', name: add.name },
+      { ...add, name: '' },
+      { ...add, identity: ' ' },
+      { ...add, action: 'send' },
+      { ...add, text: 'wrong' },
+    ]) {
+      expect((await api(post('/channel', body))).status).toBe(400)
+    }
+    expect((await api(post('/channel', add))).status).toBe(403)
+    expect(log).toEqual([])
+    for (const action of ['inspect', 'open']) {
+      expect((await api(post('/channel', { action, name: add.name }))).status).toBe(200)
+    }
+    const write = createReadApi({ token: TOKEN, createClient: fakeClient(log), allowSend: true })
+    expect((await write(post('/channel', add))).status).toBe(200)
+    expect(log.map((row) => JSON.parse(row))).toEqual([
+      { action: 'inspect', name: add.name },
+      { action: 'open', name: add.name },
+      add,
+    ])
+    const pending = createReadApi({
+      token: TOKEN,
+      createClient: () => ({
+        ...fakeClient(log)(),
+        async channel() {
+          return { name: add.name, state: 'unconfirmed' as const, evidence: 'lost view', attempted: true }
+        },
+      }),
+      allowSend: true,
+    })
+    expect((await pending(post('/channel', add))).status).toBe(409)
   })
 
   it('creates a watch client only for /chats with purpose watch, and rejects any other purpose', async () => {

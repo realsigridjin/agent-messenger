@@ -89,6 +89,134 @@ describe('sameChat', () => {
   })
 })
 
+describe('Channel controls', () => {
+  const details = 'independent designer'
+  const profile = {
+    name: CHAT,
+    state: 'profile',
+    channel: true,
+    matches_identity: true,
+    evidence: details,
+    control: 'none',
+    center: null,
+  }
+  const button = (control: string) => finish({ ...profile, control, center: [350, 320] })
+  const connected = finish({ ...profile, state: 'connected', evidence: 'Visible in followed Channels' })
+  const session = (replies: ReturnType<typeof finish>[]) => {
+    const { client, desktop, api } = setup(replies)
+    desktop.windows = [MAIN_WINDOW]
+    desktop.active = [MAIN_WINDOW]
+    return { client, desktop, api, clicks: () => desktop.calls.filter((call) => call.op === 'click') }
+  }
+
+  it('does not treat a negative directory search as proof of absence or a request to add', async () => {
+    const { client, clicks } = session([finish({ ...profile, state: 'not_visible', name: '', channel: false })])
+    expect(await client.channel('inspect', CHAT)).toMatchObject({ state: 'not_visible', attempted: false })
+    expect(clicks()).toHaveLength(0)
+  })
+
+  it('requires proof of business identity and rejects invalid requests before browsing', async () => {
+    const { client, desktop } = session([])
+    for (const [name, identity] of [
+      [CHAT, undefined],
+      [CHAT, ' '],
+      [' ', details],
+      [CHAT, 'A\nB'],
+    ] as const) {
+      await expect(client.channel('add', name, identity)).rejects.toMatchObject({ code: 'invalid_option' })
+    }
+    expect(desktop.calls).toHaveLength(0)
+  })
+
+  it('never picks a same-name person, a similar business, or an ambiguous or conflicting profile', async () => {
+    for (const override of [
+      { channel: false },
+      { name: CHAT + '2' },
+      { matches_identity: false },
+      { state: 'ambiguous' },
+    ]) {
+      const { client, clicks } = session([finish({ ...profile, ...override })])
+      expect(await client.channel('add', CHAT, details)).toMatchObject({ state: 'ambiguous', attempted: false })
+      expect(clicks()).toHaveLength(0)
+    }
+  })
+
+  it('is idempotent when the app shows a subscription', async () => {
+    const { client, clicks } = session([connected])
+    expect(await client.channel('add', CHAT, details)).toMatchObject({ state: 'connected', attempted: false })
+    expect(clicks()).toHaveLength(0)
+  })
+
+  it('separates search, locating the approved control, confirmation and independent readback', async () => {
+    for (const confirm of [false, true]) {
+      const { client, desktop, clicks } = session([
+        finish(profile),
+        button('add'),
+        ...(confirm ? [button('confirm_add')] : []),
+        connected,
+      ])
+      expect(await client.channel('add', CHAT, details)).toMatchObject({ state: 'added', attempted: true })
+      expect(clicks()).toHaveLength(confirm ? 2 : 1)
+      expect(keyboardTouched(desktop)).toBe(false)
+    }
+  })
+
+  it('cannot send a computer action during an independent screen check', async () => {
+    const { client, desktop, clicks } = session([
+      finish(profile),
+      reply([toolUse('left_click', { coordinate: [350, 320] })]),
+    ])
+    await expect(client.channel('add', CHAT, details)).rejects.toMatchObject({ code: 'action_failed' })
+    expect(clicks()).toHaveLength(0)
+    expect(keyboardTouched(desktop)).toBe(false)
+  })
+
+  it('does not click a wrong control, an out-of-frame point, an unverified identity or a preexisting popup', async () => {
+    for (const change of [
+      { control: 'open' },
+      { center: [99999, 200] },
+      { matches_identity: false },
+      { name: CHAT + 'X' },
+      { channel: false },
+    ]) {
+      const { client, clicks } = session([
+        finish(profile),
+        finish({ ...profile, control: 'add', center: [350, 320], ...change }),
+      ])
+      expect(await client.channel('add', CHAT, details)).toMatchObject({ state: 'blocked', attempted: false })
+      expect(clicks()).toHaveLength(0)
+    }
+    const { client, desktop } = setup([finish(profile), button('add')])
+    expect(await client.channel('add', CHAT, details)).toMatchObject({ state: 'blocked', attempted: false })
+    expect(desktop.calls.some((c) => c.op === 'click')).toBe(false)
+  })
+
+  it('does not repeat a click after a model error, a stale button or ambiguous confirmation', async () => {
+    for (const next of [[], [button('add')], [finish({ ...profile, state: 'ambiguous' })]]) {
+      const { client, clicks } = session([finish(profile), button('add'), ...next])
+      expect(await client.channel('add', CHAT, details)).toMatchObject({ state: 'unconfirmed', attempted: true })
+      expect(clicks()).toHaveLength(1)
+    }
+  })
+
+  it('opens a verified conversation without adding and checks the real focused title', async () => {
+    for (const name of [CHAT, CHAT + '2']) {
+      const { client, desktop, clicks } = session([
+        finish(profile),
+        button('open'),
+        finish({ ...profile, state: 'opened' }),
+      ])
+      desktop.active = [MAIN_WINDOW, MAIN_WINDOW, chatWindow(name)]
+      expect(await client.channel('open', CHAT)).toMatchObject({
+        state: name === CHAT ? 'opened' : 'unconfirmed',
+        attempted: true,
+      })
+      expect(clicks()).toHaveLength(1)
+      expect(keyboardTouched(desktop)).toBe(false)
+    }
+  })
+})
+
 describe('KakaoTalkDesktopClient', () => {
   it('explores under read-only controls and gives the caller the scope of negative evidence', async () => {
     const result = { state: 'not_visible' as const, evidence: 'No results in the current list.', available: ['Search'] }

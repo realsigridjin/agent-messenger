@@ -1,4 +1,5 @@
 export { KakaoTalkDesktopClient, type ChannelTarget, type ChatTarget } from './client'
+export type { ChannelAction, ChannelResult } from './channel'
 export { sameChat } from './names'
 export {
   ComputerAgent,

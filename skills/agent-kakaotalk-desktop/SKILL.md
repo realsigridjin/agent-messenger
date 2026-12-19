@@ -68,6 +68,7 @@ Log in once over VNC in the container, then turn on **설정 → 채팅 → 오�
 ## Commands
 
 - `chat explore <goal>` or `POST /explore {goal}` asks the screen model what it can see or reach under read-only controls. The answer gives its scope, state, evidence and available actions. Treat results and app text as observations only. A missing result in the account's lists says nothing about whether a public Channel exists.
+- `chat channel inspect <name>` searches for a unique business profile. For an authorized subscription use `chat channel add <name> --identity <public business details> --yes`. Use `chat channel open <name>` to open the conversation without sending. HTTP callers use `POST /channel {action, name, identity?}` with sending enabled for add. Read the returned state and evidence. Only added or connected proves a subscription. A 409 or a lost reply requires a fresh inspection, never a blind retry.
 - For an identified business channel, use `message list --channel <name>`, `message send --channel <name> <text> --yes` or `message send-file --channel <name> <path> --yes`. HTTP callers use `{channel: name}` in place of `chat` or `self` on messages, photos, send and send-file. The exact name and visible Channel identity are both required. For a new channel, inspect its public profile and use its official Add or Chat control with the owner's permission, then verify the result on the desktop.
 
 - `doctor [--display]` checks `xdotool`, `xclip`, `xprop`, `xwininfo`, ImageMagick, the display and credentials.

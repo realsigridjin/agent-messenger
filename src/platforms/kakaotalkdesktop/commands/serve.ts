@@ -5,6 +5,7 @@ import { Command } from 'commander'
 import { handleError } from '@/shared/utils/error-handler'
 
 import { checkAttachment, MAX_ATTACHMENT_BYTES } from '../attachment'
+import { parseChannelRequest } from '../channel'
 import { GOAL_READ_CAP, SELF_CHAT, type KakaoTalkDesktopClient } from '../client'
 import { InboxStore } from '../inbox'
 import { KakaoDesktopError, type KakaoDesktopErrorCode } from '../types'
@@ -24,6 +25,7 @@ type ClientFactory = (
 ) => Pick<
   KakaoTalkDesktopClient,
   | 'explore'
+  | 'channel'
   | 'listChats'
   | 'unreadChats'
   | 'readChat'
@@ -52,6 +54,7 @@ export interface ReadApiOptions {
 const ENDPOINTS = [
   'GET /health',
   'POST /explore',
+  'POST /channel (inspect, open, or add when enabled)',
   'POST /chats',
   'POST /messages',
   'POST /photos',
@@ -61,7 +64,18 @@ const ENDPOINTS = [
   'POST /send-file (when enabled)',
   'POST /group (a dry run always; creating when sending is enabled)',
 ]
-const PATHS = ['/explore', '/chats', '/messages', '/photos', '/ledger', '/ack', '/send', '/send-file', '/group']
+const PATHS = [
+  '/channel',
+  '/explore',
+  '/chats',
+  '/messages',
+  '/photos',
+  '/ledger',
+  '/ack',
+  '/send',
+  '/send-file',
+  '/group',
+]
 /** Most photos one POST /photos returns. */
 const MAX_PHOTOS = 20
 /** Longest base64 text that can decode to MAX_ATTACHMENT_BYTES. */
@@ -195,6 +209,15 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
 
     try {
       const body = parseBody(await req.text())
+      if (path === '/channel') {
+        const { action, name, identity } = parseChannelRequest(body)
+        if (action === 'add' && opts.allowSend !== true) return json(403, SEND_DISABLED)
+        const result = await serial(async () => {
+          const client = opts.createClient()
+          return { data: await client.channel(action, name, identity), usage: client.usage }
+        })
+        return json(result.data.state === 'unconfirmed' ? 409 : 200, result)
+      }
       const channel = typeof body.channel === 'string' ? body.channel.trim() : ''
       if (
         body.channel !== undefined &&
