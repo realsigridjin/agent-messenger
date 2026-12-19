@@ -132,13 +132,48 @@ describe('Channel controls', () => {
     }
     it('looks up only the given ID in a verified directory and never commits during inspection', async () => {
       const { client, desktop, clicks, api } = directory([...tab, ...field, ...search, finish(profile)])
-      expect(await client.channel('inspect', CHAT, details, id)).toMatchObject({ state: 'profile', attempted: false })
+      expect(await client.channel('inspect', CHAT, details, id)).toMatchObject({
+        state: 'profile',
+        attempted: false,
+        navigation: ['launcher_clicked', 'id_tab_clicked', 'id_field_clicked', 'id_entered', 'search_clicked'],
+      })
       expect(clicks()).toHaveLength(4)
       expect(desktop.calls.filter((c) => c.op === 'typeText').map((c) => c.args)).toEqual([[id]])
       expect(desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])).toEqual(['Escape'])
       for (const request of api.requests.slice(1)) {
         expect(request.tools?.map((t) => ('name' in t ? t.name : t.type))).toEqual(['finish'])
       }
+    })
+    it('keeps the destination and eventual action out of the launcher, tab and search decisions', async () => {
+      const routes = []
+      for (const action of ['inspect', 'open', 'add'] as const) {
+        const { client, api } = directory([...tab, ...field, ...search, finish({ ...profile, state: 'not_visible' })])
+        const result = await client.channel(action, CHAT, details, id)
+        expect(result).toMatchObject({ state: 'not_visible', attempted: false })
+        const prompts = api.requests.slice(0, -1).map((r) => JSON.stringify(r.messages))
+        expect(prompts).toHaveLength(8)
+        for (const text of [CHAT, details, id]) expect(prompts.join('')).not.toContain(text)
+        routes.push(prompts)
+      }
+      expect(routes[1]).toEqual(routes[0])
+      expect(routes[2]).toEqual(routes[0])
+    })
+    it('distinguishes an unsafe launcher from a tab switch that did not take effect', async () => {
+      const unsafe = session([launch[0], finish({ opens_menu: true, can_commit: true, evidence: 'Quick add.' })])
+      expect(await unsafe.client.channel('add', CHAT, details, id)).toMatchObject({
+        state: 'blocked',
+        attempted: false,
+        navigation: [],
+      })
+      expect(unsafe.clicks()).toHaveLength(0)
+      const stalled = directory([...tab, locate('tab')])
+      expect(await stalled.client.channel('add', CHAT, details, id)).toMatchObject({
+        state: 'blocked',
+        attempted: false,
+        navigation: ['launcher_clicked', 'id_tab_clicked'],
+      })
+      expect(stalled.clicks()).toHaveLength(2)
+      expect(stalled.desktop.calls.some((c) => c.op === 'typeText')).toBe(false)
     })
     it('stops on a personal-only directory, a disputed tab, a covered field, or an unsafe control', async () => {
       for (const steps of [
@@ -334,6 +369,7 @@ describe('KakaoTalkDesktopClient', () => {
     desktop.active = [MAIN_WINDOW, MAIN_WINDOW, popup, popup]
     expect(await client.explore('What can this directory menu search?', true)).toEqual({
       scope: 'desktop',
+      navigation: ['launcher_clicked'],
       ...inspected,
     })
     expect(desktop.calls.filter((c) => c.op === 'click')).toEqual([

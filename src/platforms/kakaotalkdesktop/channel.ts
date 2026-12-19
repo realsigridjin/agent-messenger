@@ -5,7 +5,7 @@ import { sameWindow } from './controller'
 import { searchDirectory } from './directory'
 import type { GroupDriver } from './group'
 import { framePoint } from './image'
-import { withMenu } from './menu'
+import { withMenu, type NavigationStep } from './menu'
 import { sameChat } from './names'
 import { objectOf, pointParser, pointSchema } from './schemas'
 import { KakaoDesktopError } from './types'
@@ -75,6 +75,7 @@ export interface ChannelResult {
   state: (typeof states)[number] | 'added' | 'unconfirmed'
   evidence: string
   attempted: boolean
+  navigation?: NavigationStep[]
 }
 
 export async function channelOperation(
@@ -87,14 +88,16 @@ export async function channelOperation(
   if (searchId === undefined) return verifyChannel(driver, parsed, original)
   const result = await withMenu(
     driver,
-    'Open the friend directory chooser on the Friends tab to look up a public Channel by ID.',
-    async (dialog) => {
-      const reason = await searchDirectory(driver, dialog, searchId)
+    '친구 탭의 도구 모음에서 연락처 또는 ID로 찾는 친구 추가 창을 여는 아이콘이 어디에 있나요? 창을 열어 검색 탭을 확인하는 단계이며, 대상 선택이나 등록 확인은 하지 않습니다.',
+    async (dialog, navigation) => {
+      const reason = await searchDirectory(driver, dialog, searchId, navigation)
       if (reason) return { state: 'blocked' as const, evidence: reason }
       return verifyChannel(driver, parsed, original)
     },
   )
-  return 'attempted' in result ? result : { name, state: result.state, evidence: result.evidence, attempted: false }
+  return 'attempted' in result
+    ? result
+    : { name, state: result.state, evidence: result.evidence, attempted: false, navigation: result.navigation }
 }
 
 async function verifyChannel(
