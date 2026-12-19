@@ -12,6 +12,7 @@ import {
   OAUTH_BETA,
   resolveAnthropicAuth,
   resolveDisplay,
+  resolveEffort,
   resolveFallback,
   resolveModel,
   resolveWatchModel,
@@ -43,7 +44,15 @@ describe('resolveAnthropicAuth', () => {
 describe('resolveFallback', () => {
   it('has no fallback without an OpenRouter key', () => {
     expect(resolveFallback({ KAKAOTALK_DESKTOP_FALLBACK_MODEL: 'x' })).toBeNull()
-    expect(modelStatus({}, 0)).toEqual({ rateLimitedUntil: null, fallback: null, watchModel: null })
+    expect(modelStatus({}, 0)).toEqual({
+      model: DEFAULT_MODEL,
+      effort: 'low',
+      rateLimitedUntil: null,
+      fallback: null,
+      fallbackEffort: null,
+      watchModel: null,
+      watchEffort: null,
+    })
   })
 
   it('defaults to gpt-sol with high effort, and takes both from the environment', () => {
@@ -179,6 +188,24 @@ describe('resolveDisplay', () => {
 })
 
 describe('resolveModel', () => {
+  it('reports the model and reasoning effort of all three configured routes without credentials', () => {
+    const env = {
+      ...WATCH_ENV,
+      KAKAOTALK_DESKTOP_MODEL: 'primary',
+      KAKAOTALK_DESKTOP_EFFORT: ' high ',
+      KAKAOTALK_DESKTOP_FALLBACK_EFFORT: 'medium',
+      KAKAOTALK_DESKTOP_WATCH_EFFORT: 'high',
+    }
+    expect(modelStatus(env)).toMatchObject({
+      model: 'primary',
+      effort: 'high',
+      fallbackEffort: 'medium',
+      watchEffort: 'high',
+    })
+    expect(modelStatus(env, 0, 'override').model).toBe('override')
+    expect(() => resolveEffort({ KAKAOTALK_DESKTOP_EFFORT: 'typo' })).toThrow('KAKAOTALK_DESKTOP_EFFORT')
+  })
+
   it('treats an empty $KAKAOTALK_DESKTOP_MODEL as unset', () => {
     expect(resolveModel(undefined, { KAKAOTALK_DESKTOP_MODEL: '' })).toBe(DEFAULT_MODEL)
     expect(resolveModel(undefined, { KAKAOTALK_DESKTOP_MODEL: 'claude-x' })).toBe('claude-x')

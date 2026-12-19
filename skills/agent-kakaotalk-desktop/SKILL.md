@@ -78,6 +78,8 @@ Log in once over VNC in the container, then turn on **설정 → 채팅 → 오�
 
 Common options: `--display`, `--model` (default `claude-haiku-5-5`, or `$KAKAOTALK_DESKTOP_MODEL`), `--max-steps` (default 20), `--verbose`, `--pretty` (not on `watch`).
 
+Set `KAKAOTALK_DESKTOP_EFFORT` to `low` (default), `medium`, or `high` for the primary model. The server validates it at startup. `GET /health` exposes the effective `model` and `effort`, plus `fallback` / `fallbackEffort` and `watchModel` / `watchEffort` for the two independently configured OpenRouter routes.
+
 When the Anthropic subscription is rate limited, commands fail at once with `rate_limited` and the reset time in the message (serve: HTTP 429 with `resetAt` and `retryAfterSeconds`; `GET /health` shows `rateLimitedUntil`). With `OPENROUTER_API_KEY` set, tasks run on `$KAKAOTALK_DESKTOP_FALLBACK_MODEL` (default `~openai/gpt-sol-latest`) through OpenRouter until the reset.
 
 ## Output Format

@@ -13,7 +13,6 @@ import {
   modelStatus,
   parseGoal,
   parsePositiveInt,
-  resolveWatchModel,
   type CommonOptions,
   type ModelStatus,
   type TaskPurpose,
@@ -341,13 +340,14 @@ async function serveAction(
     const port = parsePositiveInt(options.port, 8787, '--port')
     // Checked here so a bad value fails at startup, not on every request.
     parsePositiveInt(options.maxSteps, 20, '--max-steps')
-    resolveWatchModel()
+    const status = () => modelStatus(process.env, Date.now(), options.model)
+    status()
     const allowSend = sendEnabled(options.allowSend)
     const handler = createReadApi({
       token,
       allowSend,
       createClient: (purpose) => createClient(options, purpose),
-      modelStatus: () => modelStatus(),
+      modelStatus: status,
     })
     Bun.serve({ port, hostname: options.host ?? '0.0.0.0', idleTimeout: 0, fetch: handler })
     process.stderr.write(
