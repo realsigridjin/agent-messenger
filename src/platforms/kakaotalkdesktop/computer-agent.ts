@@ -212,6 +212,10 @@ export function isMainWindow(win: DesktopWindow): boolean {
   return MAIN_WINDOW_TITLES.has(win.name.trim()) && win.height >= MAIN_WINDOW_MIN_HEIGHT_PX
 }
 
+export function onTitleBar(win: DesktopWindow, x: number, y: number): boolean {
+  return x >= win.x && x < win.x + win.width && y >= win.y && y < win.y + TITLE_BAR_PX
+}
+
 export function onMainToolbar(win: DesktopWindow, x: number, y: number): boolean {
   return (
     isMainWindow(win) &&

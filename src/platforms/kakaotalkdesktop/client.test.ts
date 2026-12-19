@@ -122,6 +122,14 @@ describe('Channel controls', () => {
     const tab = [locate('tab'), verify('tab')]
     const field = [locate('field', ''), verify('field', '')]
     const search = [locate('search', id), verify('search', id)]
+    const pending = finish({ control: 'input_only', center: null, value: id, evidence: 'ID input only.' })
+    const idle = {
+      state: 'pending_id_lookup',
+      focused: true,
+      can_commit: false,
+      value: id,
+      evidence: 'Blank results area.',
+    }
     const dialog = { ...chatWindow('Directory'), x: 70, y: 90, width: 620, height: 650 }
     function directory(replies: ReturnType<typeof finish>[]) {
       const run = session([...launch, ...replies])
@@ -135,13 +143,120 @@ describe('Channel controls', () => {
       expect(await client.channel('inspect', CHAT, details, id)).toMatchObject({
         state: 'profile',
         attempted: false,
-        navigation: ['launcher_clicked', 'id_tab_clicked', 'id_field_clicked', 'id_entered', 'search_clicked'],
+        navigation: [
+          'launcher_clicked',
+          'id_tab_clicked',
+          'id_field_clicked',
+          'id_entered',
+          'search_clicked',
+          'dialog_closed',
+        ],
       })
       expect(clicks()).toHaveLength(4)
       expect(desktop.calls.filter((c) => c.op === 'typeText').map((c) => c.args)).toEqual([[id]])
       expect(desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])).toEqual(['Escape'])
       for (const request of api.requests.slice(1)) {
         expect(request.tools?.map((t) => ('name' in t ? t.name : t.type))).toEqual(['finish'])
+      }
+    })
+    it('submits one keyboard-only lookup from its own focused field and reads the result independently', async () => {
+      for (const change of [{}, { channel: false }]) {
+        const { client, desktop, api, clicks } = directory([
+          ...field,
+          pending,
+          finish(idle),
+          finish({ ...profile, ...change }),
+        ])
+        const result = await client.channel('inspect', CHAT, details, id)
+        expect(result).toMatchObject({
+          state: 'channel' in change ? 'ambiguous' : 'profile',
+          attempted: false,
+          navigation: ['launcher_clicked', 'id_field_clicked', 'id_entered', 'lookup_submitted', 'dialog_closed'],
+        })
+        expect(clicks()).toHaveLength(2)
+        expect(desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])).toEqual(['Return', 'Escape'])
+        for (const request of api.requests.slice(1)) {
+          expect(request.tools?.map((t) => ('name' in t ? t.name : t.type))).toEqual(['finish'])
+        }
+      }
+    })
+    it('never repeats an uncertain lookup key or proceeds to a profile action', async () => {
+      const { client, desktop, clicks, api } = directory([...field, pending, finish(idle)])
+      const key = desktop.key.bind(desktop)
+      desktop.key = async (combo) => {
+        await key(combo)
+        if (combo === 'Return') throw new Error('No key acknowledgement')
+      }
+      const result = await client.channel('add', CHAT, details, id)
+      expect(result).toMatchObject({ state: 'blocked', attempted: false })
+      expect(result.navigation).toContain('lookup_unconfirmed')
+      expect(desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])).toEqual(['Return', 'Escape'])
+      expect(clicks()).toHaveLength(2)
+      expect(api.requests).toHaveLength(6)
+    })
+    it('requires two exact readings and refuses a selected result, default action or uncertain input', async () => {
+      for (const steps of [
+        [locate('input_only', 'different')],
+        ...[
+          { value: id + '2' },
+          { state: 'other' },
+          { state: 'uncertain' },
+          { state: 'result_or_action' },
+          { can_commit: true },
+          { focused: false },
+        ].map((change) => [pending, finish({ ...idle, ...change })]),
+      ]) {
+        const { client, desktop } = directory([...field, ...steps])
+        expect(await client.channel('add', CHAT, details, id)).toMatchObject({ state: 'blocked', attempted: false })
+        expect(desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])).toEqual(['Escape'])
+      }
+    })
+    it('refuses keyboard search after a pointer move, overlay, resized input or focus change', async () => {
+      for (const problem of ['pointer', 'overlay', 'geometry', 'focus']) {
+        const { client, desktop } = directory([...field, pending, finish(idle)])
+        const type = desktop.typeText.bind(desktop)
+        desktop.typeText = async (text) => {
+          await type(text)
+          if (problem === 'pointer') desktop.pointer = [0, 0]
+          if (problem === 'overlay') desktop.windows.unshift({ ...dialog, id: 'cover' })
+          if (problem === 'geometry') desktop.active = [{ ...dialog, width: dialog.width + 1 }]
+          if (problem === 'focus') desktop.active = [chatWindow('Other', 'other')]
+        }
+        expect(await client.channel('inspect', CHAT, details, id)).toMatchObject({ state: 'blocked', attempted: false })
+        expect(desktop.calls.some((c) => c.op === 'key' && c.args[0] === 'Return')).toBe(false)
+      }
+    })
+    it('does not use a keyboard submit in a panel embedded in the main window', async () => {
+      const { client, desktop } = session([...launch, ...field, pending, finish(idle)])
+      expect(await client.channel('inspect', CHAT, details, id)).toMatchObject({ state: 'blocked', attempted: false })
+      expect(desktop.calls.filter((c) => c.op === 'key')).toHaveLength(0)
+    })
+    it('cleans up an empty directory left by Escape without closing a different or occupied window', async () => {
+      for (const problem of ['empty', 'occupied', 'replaced', 'different title', 'covered', 'outside']) {
+        const empty = {
+          empty: problem !== 'occupied',
+          center: problem === 'outside' ? [200, 190] : [441, 70],
+          evidence: 'Chooser X.',
+        }
+        const { client, desktop, clicks } = directory([...field, locate('blocked'), finish(empty)])
+        const key = desktop.key.bind(desktop)
+        desktop.key = async (combo) => {
+          await key(combo)
+          desktop.visible = [MAIN_WINDOW.id, dialog.id]
+          if (problem === 'replaced') desktop.active = [{ ...dialog, id: 'replacement' }]
+          if (problem === 'different title') desktop.active = [{ ...dialog, name: 'Draft' }]
+          if (problem === 'covered') desktop.windows.unshift({ ...dialog, id: 'cover' })
+        }
+        const click = desktop.click.bind(desktop)
+        desktop.click = async (...args) => {
+          await click(...args)
+          if (clicks().length === 3) desktop.visible = [MAIN_WINDOW.id]
+        }
+        const result = await client.channel('inspect', CHAT, details, id)
+        expect(result.state).toBe('blocked')
+        expect(result.navigation?.at(-1)).toBe(problem === 'empty' ? 'dialog_closed' : 'dialog_retained')
+        expect(clicks()).toHaveLength(problem === 'empty' ? 3 : 2)
+        expect(desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])).toEqual(['Escape'])
       }
     })
     it('keeps the destination and eventual action out of the launcher, tab and search decisions', async () => {
