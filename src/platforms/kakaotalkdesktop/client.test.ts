@@ -244,6 +244,82 @@ describe('Channel controls', () => {
 })
 
 describe('KakaoTalkDesktopClient', () => {
+  const launcher = { center: [1270, 40], evidence: 'A menu launcher on the main toolbar.' }
+  const verified = { opens_menu: true, can_commit: false, evidence: 'Opens a chooser without confirming.' }
+  const inspected = {
+    state: 'observed' as const,
+    evidence: 'This chooser has two tabs.',
+    available: ['Search', 'Cancel'],
+  }
+
+  it('opens one independently verified menu and lets only the application close its new dialog', async () => {
+    const { client, desktop, api } = setup([finish(launcher), finish(verified), finish(inspected)])
+    const popup = { ...chatWindow('Chooser'), id: 'fresh' }
+    desktop.windows = [MAIN_WINDOW]
+    desktop.active = [MAIN_WINDOW, MAIN_WINDOW, popup, popup]
+    expect(await client.explore('What can this directory menu search?', true)).toEqual({
+      scope: 'desktop',
+      ...inspected,
+    })
+    expect(desktop.calls.filter((c) => c.op === 'click')).toEqual([
+      { op: 'click', args: [1905, 60, 'left', 1, undefined] },
+    ])
+    expect(desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])).toEqual(['Escape'])
+    expect(desktop.calls.some((c) => c.op === 'typeText')).toBe(false)
+    for (const request of api.requests.slice(1)) {
+      expect(request.tools?.map((t) => ('name' in t ? t.name : t.type))).toEqual(['finish'])
+    }
+  })
+
+  it('refuses an unverified launcher, overlay, shifted window or non-toolbar target before any click', async () => {
+    for (const center of [null, [], [1270, 10], [1270, 300], [1270, 40.2], [1280, 40], [-1, 40], [10, 40]]) {
+      const { client, desktop } = setup([finish({ ...launcher, center })])
+      desktop.windows = [MAIN_WINDOW]
+      desktop.active = [MAIN_WINDOW]
+      expect(await client.explore('Find a menu', true)).toMatchObject({ state: 'blocked' })
+      expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(0)
+    }
+    for (const scenario of ['commit', 'not-menu', 'moved', 'overlay', 'changed focus']) {
+      const { client, desktop } = setup([
+        finish(launcher),
+        finish({ ...verified, opens_menu: scenario !== 'not-menu', can_commit: scenario === 'commit' }),
+      ])
+      const cover = { ...MAIN_WINDOW, name: 'Another window', id: 'cover' }
+      desktop.windows = scenario === 'overlay' ? [cover, MAIN_WINDOW] : [MAIN_WINDOW]
+      desktop.active = [
+        MAIN_WINDOW,
+        scenario === 'changed focus' ? cover : { ...MAIN_WINDOW, x: scenario === 'moved' ? 20 : 0 },
+      ]
+      expect(await client.explore('Open a menu', true)).toMatchObject({ state: 'blocked' })
+      expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(0)
+    }
+  })
+
+  it('does not let menu inspection click a confirmation or type in its resulting view', async () => {
+    const action = reply([toolUse('left_click', { coordinate: [40, 90] })])
+    for (const steps of [
+      [finish(launcher), action],
+      [finish(launcher), finish(verified), action],
+    ]) {
+      const { client, desktop } = setup([...steps])
+      desktop.windows = [MAIN_WINDOW]
+      desktop.active = [MAIN_WINDOW]
+      await expect(client.explore('Inspect the menu', true)).rejects.toMatchObject({ code: 'action_failed' })
+      expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(steps.length === 2 ? 0 : 1)
+      expect(keyboardTouched(desktop)).toBe(false)
+    }
+  })
+
+  it('does not inspect or dismiss a pre-existing window even after a verified click', async () => {
+    const { client, desktop, api } = setup([finish(launcher), finish(verified)])
+    const draft = chatWindow('Draft')
+    desktop.windows = [MAIN_WINDOW, draft]
+    desktop.active = [MAIN_WINDOW, MAIN_WINDOW, draft]
+    expect(await client.explore('Check available options', true)).toMatchObject({ state: 'blocked' })
+    expect(api.requests).toHaveLength(2)
+    expect(keyboardTouched(desktop)).toBe(false)
+  })
+
   it('explores under read-only controls and gives the caller the scope of negative evidence', async () => {
     const result = { state: 'not_visible' as const, evidence: 'No results in the current list.', available: ['Search'] }
     const { client, desktop } = setup([

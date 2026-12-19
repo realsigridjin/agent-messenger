@@ -123,7 +123,7 @@ function authorized(header: string | null, token: string): boolean {
  * what was already reported to the owner, so the caller can say what is new since then.
  *
  *   GET  /health                            no auth
- *   POST /explore  {goal}                    inspect the PC app under its read-only controls
+ *   POST /explore  {goal,menu?}              optionally inspect one verified toolbar menu on an enabled server
  *   POST /chats    {limit?, unread? | query?, purpose?: "watch"} chat rows with kind and changed (nothing is marked read)
  *   POST /messages {chat|channel|self, limit?, goal?} last messages, the chat they came from, new/unreported/gap (marks it read);
  *                                            with a goal (one line) the model decides how far up to read, up to limit (default and
@@ -233,14 +233,19 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
       }
       if (path === '/explore') {
         const goal = parseGoal(body.goal)
-        if (!goal || Object.keys(body).length !== 1) {
-          throw new KakaoDesktopError('Exploration accepts only a goal.', 'invalid_option')
+        if (
+          !goal ||
+          (body.menu !== undefined && typeof body.menu !== 'boolean') ||
+          Object.keys(body).some((key) => key !== 'goal' && key !== 'menu')
+        ) {
+          throw new KakaoDesktopError('Exploration accepts a goal and optional menu flag.', 'invalid_option')
         }
+        if (body.menu === true && opts.allowSend !== true) return json(403, SEND_DISABLED)
         return json(
           200,
           await serial(async () => {
             const client = opts.createClient()
-            return { data: await client.explore(goal), usage: client.usage }
+            return { data: await client.explore(goal, body.menu === true), usage: client.usage }
           }),
         )
       }
