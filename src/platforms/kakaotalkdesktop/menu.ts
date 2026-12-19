@@ -20,6 +20,7 @@ export type NavigationStep =
   | 'search_clicked'
   | 'lookup_submitted'
   | 'lookup_unconfirmed'
+  | 'subscription_verified'
   | 'dialog_closed'
   | 'dialog_retained'
 

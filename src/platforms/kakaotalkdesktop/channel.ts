@@ -95,9 +95,32 @@ export async function channelOperation(
       return verifyChannel(driver, parsed, original)
     },
   )
-  return 'attempted' in result
-    ? result
-    : { name, state: result.state, evidence: result.evidence, attempted: false, navigation: result.navigation }
+  if (!('attempted' in result))
+    return { name, state: result.state, evidence: result.evidence, attempted: false, navigation: result.navigation }
+  if (
+    parsed.action !== 'add' ||
+    !result.attempted ||
+    result.state !== 'unconfirmed' ||
+    result.navigation.at(-1) !== 'dialog_closed'
+  )
+    return result
+  try {
+    const main = await driver.desktop.activeWindow()
+    if (!main || !isMainWindow(main) || !original.has(main.id)) return result
+    const fresh = await verifyChannel(driver, { action: 'inspect', name, identity: parsed.identity }, original)
+    if (fresh.state !== 'connected') return result
+    const focused = await driver.desktop.activeWindow()
+    if (
+      !focused ||
+      (!sameWindow(main, focused) &&
+        (original.has(focused.id) || isMainWindow(focused) || !sameChat(name, focused.name)))
+    )
+      return result
+    result.navigation.push('subscription_verified')
+    return { ...result, state: 'added', evidence: fresh.evidence }
+  } catch {
+    return result
+  }
 }
 
 async function verifyChannel(
