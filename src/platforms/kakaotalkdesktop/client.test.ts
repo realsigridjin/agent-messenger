@@ -385,6 +385,36 @@ describe('KakaoTalkDesktopClient', () => {
     const searched = (chats: string[], friends: string[]) => finish({ chats, friends })
     const instruction = (api: ScriptedClient, i: number) => JSON.stringify(api.requests[i]!.messages[0])
 
+    it('finishes a missing-chat lookup without requiring a point or touching the keyboard', async () => {
+      for (const input_box of [[], null, undefined]) {
+        const { client, desktop, api } = setup([finish({ found: false, input_box }), searched([], [])])
+        const problem = await client.sendMessage(CHAT, 'x').catch((error: unknown) => error)
+        expect(problem).toBeInstanceOf(KakaoDesktopError)
+        if (!(problem instanceof KakaoDesktopError)) throw new Error('Expected a structured lookup failure')
+        expect(problem.toJSON()).toMatchObject({ code: 'not_found', delivery: 'not_attempted', stage: 'open_chat' })
+        expect(api.requests).toHaveLength(2)
+        expect(keyboardTouched(desktop)).toBe(false)
+      }
+    })
+
+    it('rejects an invalid point on a positive match before composing anything', async () => {
+      for (const input_box of [[], null, [1], [1, 2, 3]]) {
+        const seen = { found: true, chat_title: CHAT, is_self_chat: false, input_empty: true, recent: [], input_box }
+        const { client, desktop } = setup([finish(seen)])
+        await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({
+          code: 'model_error',
+          beforeSubmission: 'open_chat',
+        })
+        expect(keyboardTouched(desktop)).toBe(false)
+      }
+    })
+
+    it('rejects a mismatch between the focused window and the visible chat title', async () => {
+      const { client, desktop } = setup([openedAs('Other', false)])
+      await expect(client.sendMessage(CHAT, 'x')).rejects.toMatchObject({ code: 'task_failed' })
+      expect(keyboardTouched(desktop)).toBe(false)
+    })
+
     it('drops an honorific and sends to the friend saved under the rest', async () => {
       const { client, desktop, api } = setup([
         openMissing,

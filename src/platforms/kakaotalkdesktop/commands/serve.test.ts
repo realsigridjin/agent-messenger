@@ -209,6 +209,28 @@ describe('createReadApi', () => {
     expect(log).toEqual([])
   })
 
+  it('keeps the pre-submission stage on typed failures, never inferring it from prose', async () => {
+    for (const beforeSubmission of ['open_chat', undefined] as const) {
+      const api = createReadApi({
+        token: TOKEN,
+        allowSend: true,
+        createClient: () => ({
+          ...fakeClient([])(),
+          async sendMessage() {
+            const error = new KakaoDesktopError('No chat was opened.', 'task_failed')
+            error.beforeSubmission = beforeSubmission
+            throw error
+          },
+        }),
+      })
+      const response = await api(post('/send', { chat: 'Studio', text: 'hello' }))
+      expect(response.status).toBe(502)
+      const body = await response.json()
+      expect(body.stage).toBe(beforeSubmission)
+      expect(body.delivery).toBe(beforeSubmission ? 'not_attempted' : undefined)
+    }
+  })
+
   it('sends one message when enabled, validates text, maps rate limits to 429', async () => {
     const log: string[] = []
     const api = createReadApi({ token: TOKEN, createClient: fakeClient(log), allowSend: true, maxTextLength: 10 })

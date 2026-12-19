@@ -114,6 +114,17 @@ const foundSchema = {
   description: 'false only when no chat or friend has exactly the requested name and nothing was opened.',
 }
 
+// A missing chat has no composer. Only a positive observation may supply coordinates to the send path.
+const openComposerParser = z.discriminatedUnion('found', [
+  z.object({ found: z.literal(false) }),
+  composerParser.extend({
+    found: z.literal(true),
+    chat_title: z.string(),
+    is_self_chat: z.boolean(),
+    input_box: pointParser,
+  }),
+])
+
 const chatReadParser = z.object({
   found: z.boolean(),
   chat_title: z.string(),
@@ -158,7 +169,7 @@ function isRequestedChat(
 ): boolean {
   return typeof chat !== 'string'
     ? seen.is_self_chat && sameChat(seen.chat_title, windowTitle)
-    : !seen.is_self_chat && sameChat(chat, windowTitle)
+    : !seen.is_self_chat && sameChat(chat, windowTitle) && sameChat(chat, seen.chat_title)
 }
 
 function sameWindow(a: DesktopWindow, b: DesktopWindow): boolean {
@@ -537,31 +548,40 @@ export class KakaoTalkDesktopClient {
    * read). Everything that types into a chat starts here.
    */
   private async openComposer(chat: ChatTarget): Promise<{ target: DesktopWindow; seen: ComposerView }> {
+    try {
+      return await this.locateComposer(chat)
+    } catch (error) {
+      if (error instanceof KakaoDesktopError) error.beforeSubmission = 'open_chat'
+      throw error
+    }
+  }
+
+  private async locateComposer(chat: ChatTarget): Promise<{ target: DesktopWindow; seen: ComposerView }> {
     const profile = typeof chat === 'string' ? null : await this.ownProfileName()
-    const open = await this.openChat(chat, (want) => ({
-      instruction: `${openStep(want)} Leave that chat open in its own, focused window. Do not type anything. Report the chat name exactly as the chat window shows it, the center of the message input box at the bottom of that chat window, whether it is empty, and the last ${RECENT_BUBBLES} message bubbles.`,
+    const open = await this.openChat<z.infer<typeof openComposerParser>>(chat, (want) => ({
+      instruction: `${openStep(want)} If the search completed without a match, finish with success true, found false and input_box null. If found, leave that chat open in its own, focused window. Do not type anything. Report the chat name exactly as the chat window shows it, the center of the message input box at the bottom of that chat window, whether it is empty, and the last ${RECENT_BUBBLES} message bubbles.`,
       resultSchema: {
         type: 'object',
         properties: {
           found: foundSchema,
           chat_title: { type: 'string' },
           is_self_chat: { type: 'boolean' },
-          input_box: pointSchema,
+          input_box: {
+            ...pointSchema,
+            type: ['array', 'null'],
+            description: '[x, y] in screenshot pixels when found, null when no chat opened.',
+          },
           ...composerSchema,
         },
         required: ['found', 'chat_title', 'is_self_chat', 'input_box', 'recent', 'input_empty'],
         additionalProperties: false,
       },
-      resultParser: composerParser.extend({
-        found: z.boolean(),
-        chat_title: z.string(),
-        is_self_chat: z.boolean(),
-        input_box: pointParser,
-      }),
+      resultParser: openComposerParser,
       readOnly: true,
       clickNewWindows: typeof want !== 'string',
     }))
     const want = open.target
+    if (!open.result.found) throw new KakaoDesktopError('No composer was opened.', 'not_found')
     // The recipient check uses the real X window title, not only what the model read off the screen.
     const target = await this.desktop.activeWindow()
     if (
