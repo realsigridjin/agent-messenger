@@ -12,7 +12,7 @@ import { closeWindow, openGroup, parseMembers, type GroupDriver } from './group'
 import { framePoint } from './image'
 import { loose, samePreview } from './inbox'
 import { defaultDesktopLockPath, FileLock } from './lock'
-import { inspectMenu } from './menu'
+import { inspectMenu, type NavigationStep } from './menu'
 import { norm, resolveName, sameChat, withoutHonorific } from './names'
 import { realSleep, SendLimiter, type ActionPacer, type Sleep } from './pacing'
 import {
@@ -234,7 +234,10 @@ export class KakaoTalkDesktopClient {
     return this.lock.withLock(() => channelOperation(this.driver, { action, name, identity, searchId }))
   }
 
-  async explore(goal: string, menu = false) {
+  async explore(
+    goal: string,
+    menu = false,
+  ): Promise<z.infer<typeof exploration> & { scope: 'desktop'; navigation?: NavigationStep[] }> {
     if (!goal.trim() || goal.includes('\n') || goal.includes('\r') || goal.length > 300) {
       throw new KakaoDesktopError('Give a one-line inspection goal of 1-300 characters.', 'invalid_option')
     }
