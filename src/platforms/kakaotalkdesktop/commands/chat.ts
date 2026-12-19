@@ -33,7 +33,7 @@ async function listAction(
 async function channelAction(
   action: ChannelAction,
   name: string,
-  options: CommonOptions & { identity?: string; yes?: boolean },
+  options: CommonOptions & { identity?: string; searchId?: string; yes?: boolean },
 ) {
   try {
     if (!channelActions.includes(action)) throw new KakaoDesktopError('Choose inspect, add, or open.', 'invalid_option')
@@ -44,7 +44,7 @@ async function channelAction(
       )
     }
     const client = createClient(options)
-    const result = await client.channel(action, name, options.identity)
+    const result = await client.channel(action, name, options.identity, options.searchId)
     console.log(formatOutput(withUsage(client, result, options.verbose), options.pretty))
     if (result.state === 'unconfirmed') process.exit(2)
   } catch (error) {
@@ -106,6 +106,7 @@ export const chatCommand = new Command('chat')
         .description('Inspect a Channel, add a verified business, or open its chat without sending')
         .argument('<action>', 'inspect, add, or open')
         .argument('<name>', 'exact Channel name')
+        .option('--search-id <id>', 'exact published Channel search ID, with --identity')
         .option('--identity <details>', 'public business details to verify on screen, required for add')
         .option('--yes', 'confirm the account owner requested this Channel addition'),
     ).action(channelAction),

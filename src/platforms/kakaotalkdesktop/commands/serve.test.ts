@@ -31,8 +31,8 @@ const requested = (target: ChatTarget) => (typeof target === 'string' ? { reques
 function fakeClient(log: string[], delay = 0) {
   return () => ({
     usage,
-    async channel(action: string, name: string, identity?: string) {
-      log.push(JSON.stringify({ action, name, identity }))
+    async channel(action: string, name: string, identity?: string, searchId?: string) {
+      log.push(JSON.stringify({ action, name, identity, searchId }))
       return { name, state: 'profile' as const, attempted: false, evidence: 'Business profile' }
     },
     async explore(goal: string, menu = false) {
@@ -217,6 +217,23 @@ describe('createReadApi', () => {
     expect(log).toHaveLength(0)
     expect((await enabled(post('/explore', body))).status).toBe(200)
     expect(log).toEqual(['menu:Inspect a directory menu'])
+  })
+
+  it('accepts a published directory ID only with an identity and an enabled operator', async () => {
+    const log: string[] = []
+    const read = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    const enabled = createReadApi({ token: TOKEN, createClient: fakeClient(log), allowSend: true })
+    const body = { action: 'inspect', name: 'Store', identity: 'Independent studio', searchId: 'studio' }
+    expect((await read(post('/channel', body))).status).toBe(403)
+    for (const bad of [
+      { ...body, identity: undefined },
+      ...['', 'two\nlines', 'a\tb', 'a\u0000b', false].map((searchId) => ({ ...body, searchId })),
+    ]) {
+      expect((await enabled(post('/channel', bad))).status).toBe(400)
+    }
+    expect(log).toHaveLength(0)
+    expect((await enabled(post('/channel', body))).status).toBe(200)
+    expect(log.map((row) => JSON.parse(row))).toEqual([body])
   })
 
   it('accepts only scoped Channel actions and requires a write-enabled server for additions', async () => {

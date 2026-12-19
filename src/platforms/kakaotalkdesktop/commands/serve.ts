@@ -54,7 +54,7 @@ export interface ReadApiOptions {
 const ENDPOINTS = [
   'GET /health',
   'POST /explore',
-  'POST /channel (inspect, open, or add when enabled)',
+  'POST /channel (inspect, open, or add when enabled, optional searchId with identity)',
   'POST /chats',
   'POST /messages',
   'POST /photos',
@@ -210,11 +210,11 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
     try {
       const body = parseBody(await req.text())
       if (path === '/channel') {
-        const { action, name, identity } = parseChannelRequest(body)
-        if (action === 'add' && opts.allowSend !== true) return json(403, SEND_DISABLED)
+        const { action, name, identity, searchId } = parseChannelRequest(body)
+        if ((action === 'add' || searchId !== undefined) && opts.allowSend !== true) return json(403, SEND_DISABLED)
         const result = await serial(async () => {
           const client = opts.createClient()
-          return { data: await client.channel(action, name, identity), usage: client.usage }
+          return { data: await client.channel(action, name, identity, searchId), usage: client.usage }
         })
         return json(result.data.state === 'unconfirmed' ? 409 : 200, result)
       }

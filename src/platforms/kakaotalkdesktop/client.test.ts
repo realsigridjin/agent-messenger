@@ -109,6 +109,81 @@ describe('Channel controls', () => {
     return { client, desktop, api, clicks: () => desktop.calls.filter((call) => call.op === 'click') }
   }
 
+  describe('published directory ID', () => {
+    const id = '@스튜디오'
+    const launch = [
+      finish({ center: [1270, 40], evidence: 'Directory launcher' }),
+      finish({ opens_menu: true, can_commit: false, evidence: 'It just opens a directory.' }),
+    ]
+    const locate = (control: string, value: string | null = null) =>
+      finish({ control, center: [200, 190], value, evidence: 'Visible in the ID search panel.' })
+    const verify = (control: string, value: string | null = null) =>
+      finish({ control, value, safe: true, evidence: 'A navigation control.' })
+    const tab = [locate('tab'), verify('tab')]
+    const field = [locate('field', ''), verify('field', '')]
+    const search = [locate('search', id), verify('search', id)]
+    const dialog = { ...chatWindow('Directory'), x: 70, y: 90, width: 620, height: 650 }
+    function directory(replies: ReturnType<typeof finish>[]) {
+      const run = session([...launch, ...replies])
+      run.desktop.windows = [dialog, MAIN_WINDOW]
+      run.desktop.visible = [MAIN_WINDOW.id]
+      run.desktop.active = [MAIN_WINDOW, MAIN_WINDOW, dialog]
+      return run
+    }
+    it('looks up only the given ID in a verified directory and never commits during inspection', async () => {
+      const { client, desktop, clicks, api } = directory([...tab, ...field, ...search, finish(profile)])
+      expect(await client.channel('inspect', CHAT, details, id)).toMatchObject({ state: 'profile', attempted: false })
+      expect(clicks()).toHaveLength(4)
+      expect(desktop.calls.filter((c) => c.op === 'typeText').map((c) => c.args)).toEqual([[id]])
+      expect(desktop.calls.filter((c) => c.op === 'key').map((c) => c.args[0])).toEqual(['Escape'])
+      for (const request of api.requests.slice(1)) {
+        expect(request.tools?.map((t) => ('name' in t ? t.name : t.type))).toEqual(['finish'])
+      }
+    })
+    it('stops on a personal-only directory, a disputed tab, a covered field, or an unsafe control', async () => {
+      for (const steps of [
+        [locate('blocked')],
+        [locate('tab'), verify('field')],
+        [locate('field', 'other')],
+        [locate('field', ''), finish({ control: 'field', safe: false, value: '', evidence: 'Could commit.' })],
+      ]) {
+        const { client, desktop, clicks } = directory(steps)
+        expect(await client.channel('add', CHAT, details, id)).toMatchObject({ state: 'blocked', attempted: false })
+        expect(clicks()).toHaveLength(1)
+        expect(desktop.calls.some((c) => c.op === 'typeText')).toBe(false)
+      }
+      const { client, desktop, clicks } = directory(field)
+      desktop.windows.unshift({ ...dialog, id: 'cover' })
+      expect(await client.channel('inspect', CHAT, details, id)).toMatchObject({ state: 'blocked' })
+      expect(clicks()).toHaveLength(1)
+      expect(desktop.calls.some((c) => c.op === 'typeText')).toBe(false)
+    })
+    it('refuses to paste into a different window after clicking a verified field', async () => {
+      const { client, desktop, clicks } = directory(field)
+      desktop.active = [MAIN_WINDOW, MAIN_WINDOW, dialog, dialog, dialog, dialog, chatWindow(CHAT, 'other')]
+      expect(await client.channel('inspect', CHAT, details, id)).toMatchObject({ state: 'blocked', attempted: false })
+      expect(clicks()).toHaveLength(2)
+      expect(desktop.calls.filter((c) => c.op === 'typeText' || c.op === 'key')).toHaveLength(0)
+    })
+    it('blocks changed queries and never falls back to a personal, similar or unverifiable result', async () => {
+      for (const steps of [[locate('search', id + '2')], [locate('search', id), verify('search', 'other')]]) {
+        const { client, clicks } = directory([...field, ...steps])
+        expect(await client.channel('add', CHAT, details, id)).toMatchObject({ state: 'blocked', attempted: false })
+        expect(clicks()).toHaveLength(2)
+      }
+      for (const change of [{ channel: false }, { matches_identity: false }, { name: CHAT + '2' }]) {
+        const { client, clicks } = directory([...field, locate('results', id), finish({ ...profile, ...change })])
+        expect(await client.channel('add', CHAT, details, id)).toMatchObject({ state: 'ambiguous', attempted: false })
+        expect(clicks()).toHaveLength(2)
+      }
+    })
+    it('uses the normal verified subscription and readback after a directory lookup', async () => {
+      const { client, clicks } = directory([...field, ...search, finish(profile), button('add'), connected])
+      expect(await client.channel('add', CHAT, details, id)).toMatchObject({ state: 'added', attempted: true })
+      expect(clicks()).toHaveLength(4)
+    })
+  })
+
   it('does not treat a negative directory search as proof of absence or a request to add', async () => {
     for (const patch of [{}, { center: [] }, { center: null }]) {
       const { client, clicks } = session([
