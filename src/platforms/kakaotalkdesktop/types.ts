@@ -159,9 +159,8 @@ export interface KakaoDesktopSendResult {
   /** True only when a new bubble with the text was seen after Enter. */
   sent: boolean
   /**
-   * The last bubble of the chat as the agent read it after Enter, when this account sent it;
-   * null when another sender's bubble is last or the chat could not be read. When `sent` is false
-   * it can be an older bubble of this account.
+   * The bubble confirming this send, even if the Channel already replied. Without confirmation,
+   * this can be the account's previous bubble if it was last, or null.
    */
   observed: string | null
   /**

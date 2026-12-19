@@ -431,6 +431,77 @@ describe('Channel controls', () => {
       expect(await client.channel('add', CHAT, details, id)).toMatchObject({ state: 'added', attempted: true })
       expect(clicks()).toHaveLength(4)
     })
+    it('checks an uncertain subscription once from the original main window after directory dismissal', async () => {
+      for (const proof of [
+        connected,
+        finish(profile),
+        finish({ ...profile, state: 'connected', channel: false }),
+        finish({ ...profile, state: 'connected', matches_identity: false }),
+        finish({ ...profile, state: 'connected', name: CHAT + 'X' }),
+        undefined,
+      ]) {
+        const { client, clicks, desktop, api } = directory([
+          ...field,
+          ...search,
+          finish(profile),
+          button('add'),
+          finish({ ...profile, state: 'ambiguous' }),
+          ...(proof ? [proof] : []),
+        ])
+        const key = desktop.key.bind(desktop)
+        desktop.key = async (combo) => {
+          await key(combo)
+          if (combo === 'Escape') desktop.active = [MAIN_WINDOW]
+        }
+        const result = await client.channel('add', CHAT, details, id)
+        expect(result).toMatchObject({ state: proof === connected ? 'added' : 'unconfirmed', attempted: true })
+        expect(result.navigation?.includes('subscription_verified')).toBe(proof === connected)
+        expect(clicks()).toHaveLength(4)
+        expect(keys(desktop)).toEqual(['Escape'])
+        expect(desktop.calls.filter((c) => c.op === 'typeText')).toHaveLength(1)
+        expect(api.requests).toHaveLength(10)
+      }
+    })
+    it('refuses a fresh subscription reading that ended in an unrelated window', async () => {
+      const { client, clicks, desktop, api } = directory([
+        ...field,
+        ...search,
+        finish(profile),
+        button('add'),
+        finish({ ...profile, state: 'ambiguous' }),
+        connected,
+      ])
+      const key = desktop.key.bind(desktop)
+      desktop.key = async (combo) => {
+        await key(combo)
+        if (combo === 'Escape') desktop.active = [MAIN_WINDOW, chatWindow('Another', 'different')]
+      }
+      expect(await client.channel('add', CHAT, details, id)).toMatchObject({ state: 'unconfirmed', attempted: true })
+      expect(api.requests).toHaveLength(10)
+      expect(clicks()).toHaveLength(4)
+    })
+    it('leaves a subscription unresolved if the directory stayed open or the wrong window took focus', async () => {
+      for (const problem of ['retained', 'unknown', 'foreign']) {
+        const { client, clicks, desktop, api } = directory([
+          ...field,
+          ...search,
+          finish(profile),
+          button('add'),
+          finish({ ...profile, state: 'blocked' }),
+          connected,
+        ])
+        const key = desktop.key.bind(desktop)
+        desktop.key = async (combo) => {
+          await key(combo)
+          desktop.active = [problem === 'foreign' ? { ...MAIN_WINDOW, id: 'new' } : null]
+          if (problem === 'retained') desktop.visible = [MAIN_WINDOW.id, dialog.id]
+        }
+        const result = await client.channel('add', CHAT, details, id)
+        expect(result).toMatchObject({ state: 'unconfirmed', attempted: true })
+        expect(api.requests).toHaveLength(9)
+        expect(clicks()).toHaveLength(4)
+      }
+    })
   })
 
   it('does not treat a negative directory search as proof of absence or a request to add', async () => {
@@ -978,6 +1049,88 @@ describe('KakaoTalkDesktopClient', () => {
       const { client, desktop } = setup([finish(view), drafted('hello'), after(A, mine('hello'))])
       expect(await client.sendMessage(channel, 'hello')).toMatchObject({ requested: CHAT, chat: CHAT, sent: true })
       expect(keys(desktop).filter((key) => key === 'Return')).toHaveLength(1)
+    })
+    it('confirms a channel send followed by incoming cards from a wider observation without a second write', async () => {
+      const text = '이번 주에 수령할 수 있는 시간을 알고 싶어요.'
+      const card = theirs('[card: Hours]')
+      const reply = theirs('접수되었습니다.')
+      for (const prior of [[], [A], [theirs('one'), mine('two'), A]]) {
+        const { client, desktop, api } = setup(
+          [
+            finish({ ...view, recent: prior }),
+            drafted(text),
+            after(mine(text), card, reply),
+            after(...prior, mine(text), card, reply),
+          ],
+          { ...roomy, maxSendsPerHour: 1 },
+        )
+        expect(await client.sendMessage(channel, text)).toMatchObject({ sent: true, observed: text })
+        expect(keys(desktop)).toEqual([...CLEAR, 'Return', 'Escape'])
+        expect(desktop.calls.filter((c) => c.op === 'typeText')).toHaveLength(1)
+        expect(api.requests).toHaveLength(4)
+        expect(api.requests.at(-1)?.tools?.map((t) => ('name' in t ? t.name : t.type))).toEqual(['finish'])
+        expect(JSON.stringify(api.requests.at(-1)?.messages)).not.toContain(text)
+        await expect(client.sendMessage(channel, text)).rejects.toMatchObject({ code: 'rate_limited' })
+      }
+    })
+    it('accepts delayed channel evidence only in the same chat and keeps uncertain sends unconfirmed', async () => {
+      const text = '새로운 소식이 있을까요?'
+      const sent = mine(text)
+      const response = theirs('확인 중')
+      const cases = [
+        { prior: [A], next: after(A, sent), ok: true },
+        { prior: [A], next: after(A, theirs(text), response) },
+        { prior: [A], next: after(sent, response) },
+        { prior: [A], next: after(theirs('unrelated'), sent, response) },
+        { prior: [A], next: after(A, sent, mine('other'), response) },
+        { prior: [A], next: after(A, sent, sent, response) },
+        { prior: [A], next: after(A, sent, A) },
+        { prior: [A], next: after(A, sent, response, A, response) },
+        { prior: [A], next: after(A, mine(text + 'x'), response) },
+        { prior: [A], next: after(A, sent, theirs(text)) },
+        { prior: [A], next: after(A, sent, { ...response, sender: '' }) },
+        { prior: [A, sent], next: after(A, sent, response) },
+        { prior: [], next: after(A, sent, response) },
+        { prior: [A], next: finish({ input_empty: false, recent: [A, sent, response] }) },
+        { prior: [A], next: reply([toolUse('left_click', { coordinate: [400, 400] })]) },
+        { prior: [A], next: undefined },
+      ]
+      for (const { prior, next, ok } of cases) {
+        const { client, desktop, api } = setup([
+          finish({ ...view, recent: prior }),
+          drafted(text),
+          after(...prior),
+          ...(next ? [next] : []),
+        ])
+        const result = await client.sendMessage(channel, text)
+        expect(result.sent).toBe(!!ok)
+        if (!ok) expect(result.unconfirmed).toBeDefined()
+        expect(api.requests).toHaveLength(4)
+        expect(keys(desktop).filter((key) => key === 'Return')).toHaveLength(1)
+        expect(desktop.calls.filter((c) => c.op === 'typeText')).toHaveLength(1)
+        expect(desktop.calls.filter((c) => c.op === 'click')).toHaveLength(2)
+      }
+    })
+    it('does not credit a matching channel echo or a receipt after focus moves', async () => {
+      const text = '복사한 응답'
+      for (const change of [false, true]) {
+        const { client, desktop, api } = setup([
+          finish(view),
+          drafted(text),
+          after(A, theirs(text)),
+          after(A, mine(text), theirs('reply')),
+        ])
+        const active = desktop.activeWindow.bind(desktop)
+        desktop.activeWindow = async () => {
+          if (api.requests.length === 4 && change) return chatWindow('Unrelated', 'other')
+          return active()
+        }
+        const result = await client.sendMessage(channel, text)
+        expect(result.sent).toBe(!change)
+        expect(api.requests).toHaveLength(4)
+        expect(keys(desktop).filter((key) => key === 'Return')).toHaveLength(1)
+        if (change) expect(keys(desktop)).not.toContain('Escape')
+      }
     })
 
     it('never opens a similar name when a channel is not visible in the account', async () => {
