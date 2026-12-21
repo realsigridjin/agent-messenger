@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it, mock, spyOn } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -480,6 +480,102 @@ describe('createReadApi', () => {
       expect(await res.json()).toMatchObject({ code: 'invalid_option' })
     }
     expect(log).toEqual([])
+  })
+
+  it('finds dated chat keys across restarts without opening the screen or consuming the report cursor', async () => {
+    const path = join(root, 'lookup.json')
+    const now = '2026-12-20T01:02:03.000Z'
+    const store = new InboxStore(path, () => new Date(now))
+    store.updateRows([
+      { name: '홍길동님 모임', last_message: 'private preview', time: '어제', unread: 2, kind: 'group' },
+    ])
+    store.mergeMessages('홍길동님 모임', [{ sender: 'person', text: 'private body', time: null }])
+    const before = readFileSync(path)
+    const createClient = mock(() => {
+      throw new Error('screen was used')
+    })
+    const api = createReadApi({ token: TOKEN, createClient, inbox: new InboxStore(path) })
+    const res = await api(post('/ledger', { query: '길동님'.normalize('NFD') }))
+    expect(res.status).toBe(200)
+    const result = await res.json()
+    expect(result).toEqual({
+      data: {
+        live: false,
+        source: 'observed_chat_keys',
+        total: 1,
+        truncated: false,
+        matches: [{ key: '홍길동님 모임', kind: 'group', row_checked_at: now, last_message_seen_at: now }],
+      },
+    })
+    expect(await (await api(post('/ledger', { query: '없는이름' }))).json()).toMatchObject({
+      data: { live: false, total: 0, matches: [] },
+    })
+    expect(readFileSync(path)).toEqual(before)
+    expect(createClient).not.toHaveBeenCalled()
+  })
+
+  it('reports every matching key even with an exact hit and never chooses a target or exposes a body', async () => {
+    const inbox = tempInbox()
+    inbox.recordSent('홍길동 연구회', 'not a row')
+    inbox.recordSent('길동', 'sensitive')
+    inbox.ack('길동 빈 기록')
+    const api = createReadApi({ token: TOKEN, inbox, createClient: fakeClient([]) })
+    const res = await api(post('/ledger', { query: '길동', limit: 1 }))
+    const body = await res.json()
+    expect(body).toMatchObject({
+      data: { total: 2, truncated: true, matches: [{ key: '길동', row_checked_at: null }] },
+    })
+    expect(body.data.matches).toHaveLength(1)
+    expect(JSON.stringify(body)).not.toContain('sensitive')
+    expect((await api(post('/ledger', { query: '길동' }, 'bad'))).status).toBe(401)
+    for (const bad of [
+      { query: '' },
+      { query: '  ' },
+      { query: 'a\nb' },
+      { query: 7 },
+      { query: 'x'.repeat(51) },
+      { query: '길동', chat: '길동' },
+      { query: '길동', self: true },
+      { query: '길동', limit: 0 },
+      { query: '길동', channel: '길동' },
+      { query: '길동', extra: true },
+    ]) {
+      expect((await api(post('/ledger', bad))).status).toBe(400)
+    }
+  })
+
+  it('does not queue a local lookup behind a running desktop task', async () => {
+    const inbox = tempInbox()
+    inbox.recordSent('회의', 'private')
+    let release!: () => void
+    const stop = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let started!: () => void
+    const ready = new Promise<void>((resolve) => {
+      started = resolve
+    })
+    const api = createReadApi({
+      token: TOKEN,
+      inbox,
+      createClient: () => ({
+        ...fakeClient([])(),
+        async listChats() {
+          started()
+          await stop
+          return []
+        },
+      }),
+    })
+    const desktop = api(post('/chats', {}))
+    await ready
+    try {
+      const res = await api(post('/ledger', { query: '회의' }))
+      expect((await res.json()).data.total).toBe(1)
+    } finally {
+      release()
+      await desktop
+    }
   })
 
   it('keeps a ledger: changed rows, new and unreported messages, sends, ack', async () => {

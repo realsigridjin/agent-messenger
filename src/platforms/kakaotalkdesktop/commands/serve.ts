@@ -129,6 +129,7 @@ function authorized(header: string | null, token: string): boolean {
  *                                            with a goal (one line) the model decides how far up to read, up to limit (default and
  *                                            at most 200), and the answer adds stopped_because and bubbles_read
  *   POST /photos   {chat|channel|self, limit?} last photos as the app's own files (base64, ext) with sender and time (marks it read)
+ *   POST /ledger   {query, limit?}           partial name lookup among observed keys, no bodies or live client
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
  *   POST /send     {chat|channel|self, text} one message (only with allowSend); self: true = 나와의 채팅
@@ -248,6 +249,22 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
             return { data: await client.explore(goal, body.menu === true), usage: client.usage }
           }),
         )
+      }
+      if (path === '/ledger' && body.query !== undefined) {
+        const query = body.query
+        if (
+          Object.keys(body).some((field) => field !== 'query' && field !== 'limit') ||
+          typeof query !== 'string' ||
+          !query.trim() ||
+          query.length > 50 ||
+          /[\r\n]/.test(query)
+        ) {
+          throw new KakaoDesktopError(
+            'Give only a single-line query (1–50 characters) and optional limit.',
+            'invalid_option',
+          )
+        }
+        return json(200, { data: inbox.lookup(query, limitOf(body.limit, 10)) })
       }
       if (path === '/chats') {
         const limit = limitOf(body.limit, 20)

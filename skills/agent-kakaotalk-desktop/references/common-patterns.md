@@ -86,6 +86,8 @@ The response has `data` (what was read, oldest first) and, beside it, `new`, `un
 - If `gap` is true, say so to the owner, or read again with a bigger `limit`.
 - Only `/ack` moves the reported cursor. Reading never does.
 
+For partial names, `POST /ledger` with `{"query":"길동님","limit":10}` returns dated keys without opening chats, queuing for the display or returning message text. Keys can represent multiple display names. These observations can be stale, so confirm the intended target independently and read live when asked for the latest messages.
+
 The ledger keeps the last 500 messages per chat. Past that the oldest drop, and the cursor moves back with them, so a backlog of more than 500 unreported messages loses its oldest ones. `POST /ledger` with `{"chat": "스터디 모임"}` shows what is stored without reading the screen.
 
 Names that differ only in emoji or in a trailing `...` share one ledger, and a name made of only emoji keeps its own text. Your own chat has no ledger: `POST /messages` with `self: true` returns only `data` and `usage`.
