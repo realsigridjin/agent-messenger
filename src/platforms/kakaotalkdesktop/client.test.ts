@@ -1178,6 +1178,12 @@ describe('KakaoTalkDesktopClient', () => {
     const searched = (chats: string[], friends: string[]) => finish({ chats, friends })
     const instruction = (api: ScriptedClient, i: number) => JSON.stringify(api.requests[i]!.messages[0])
 
+    it('does not search for or open a similar name for an exact reply check', async () => {
+      const { client, api } = setup([readMissing, searched(['홍길동'], []), readAs('홍길동')])
+      await expect(client.readChat('길동', { exact: true })).rejects.toMatchObject({ code: 'not_found' })
+      expect(api.requests).toHaveLength(1)
+    })
+
     it('finishes a missing-chat lookup without requiring a point or touching the keyboard', async () => {
       for (const input_box of [[], null, undefined]) {
         const { client, desktop, api } = setup([finish({ found: false, input_box }), searched([], [])])

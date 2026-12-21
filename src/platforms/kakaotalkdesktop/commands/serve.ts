@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 
 import { Command } from 'commander'
+import { z } from 'zod'
 
 import { handleError } from '@/shared/utils/error-handler'
 
@@ -8,6 +9,7 @@ import { checkAttachment, MAX_ATTACHMENT_BYTES } from '../attachment'
 import { parseChannelRequest } from '../channel'
 import { GOAL_READ_CAP, SELF_CHAT, type KakaoTalkDesktopClient } from '../client'
 import { InboxStore } from '../inbox'
+import { sameChat } from '../names'
 import { KakaoDesktopError, type KakaoDesktopErrorCode } from '../types'
 import {
   createClient,
@@ -59,6 +61,7 @@ const ENDPOINTS = [
   'POST /messages',
   'POST /photos',
   'POST /ledger',
+  'POST /reply',
   'POST /ack',
   'POST /send (when enabled)',
   'POST /send-file (when enabled)',
@@ -71,6 +74,7 @@ const PATHS = [
   '/messages',
   '/photos',
   '/ledger',
+  '/reply',
   '/ack',
   '/send',
   '/send-file',
@@ -80,6 +84,18 @@ const PATHS = [
 const MAX_PHOTOS = 20
 /** Longest base64 text that can decode to MAX_ATTACHMENT_BYTES. */
 const MAX_BASE64_LENGTH = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4
+const replyRequest = z
+  .strictObject({
+    chat: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .refine((name) => !/[\r\n]/.test(name) && !name.includes('\0')),
+    receipt: z.string().uuid().optional(),
+    refresh: z.boolean().optional(),
+  })
+  .refine((body) => !body.refresh || body.receipt !== undefined)
 const SEND_DISABLED = { error: 'sending is disabled on this server', code: 'send_disabled' }
 
 /** Task errors that are the caller's to act on; every other one is a 502. */
@@ -130,6 +146,7 @@ function authorized(header: string | null, token: string): boolean {
  *                                            at most 200), and the answer adds stopped_because and bubbles_read
  *   POST /photos   {chat|channel|self, limit?} last photos as the app's own files (base64, ext) with sender and time (marks it read)
  *   POST /ledger   {query, limit?}           partial name lookup among observed keys, no bodies or live client
+ *   POST /reply    {chat, receipt?, refresh?} exact confirmed send, no messages. Only a pinned refresh opens the chat.
  *   POST /ledger   {chat, limit?}            stored messages and cursor of one chat (no screen)
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
  *   POST /send     {chat|channel|self, text} one message (only with allowSend); self: true = 나와의 채팅
@@ -159,11 +176,12 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
   }
   // The message is out: a ledger failure must not read as a failed send, which a caller would retry.
   // It is stored under the chat the name resolved to, which is where later reads store theirs.
-  const recordSent = (chat: string, text: string) => {
+  const recordSent = (chat: string, text: string, channel = false) => {
     try {
-      inbox.recordSent(chat, text)
+      return inbox.recordSent(chat, text, channel)
     } catch (error) {
       process.stderr.write(`agent-kakaotalk-desktop: inbox not updated: ${(error as Error).message}\n`)
+      return undefined
     }
   }
   const attachmentData = (raw: unknown) => {
@@ -250,6 +268,30 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
           }),
         )
       }
+      if (path === '/reply') {
+        const parsed = replyRequest.safeParse(body)
+        if (!parsed.success)
+          throw new KakaoDesktopError('Use an exact chat and pin the receipt for refresh.', 'invalid_option')
+        const { chat, receipt, refresh } = parsed.data
+        const anchor = inbox.receipt(chat, receipt)
+        if (!anchor) throw new KakaoDesktopError('No matching confirmed send.', 'not_found')
+        if (!refresh || anchor.repliedAt) return json(200, { data: anchor })
+        // Background reads must never join an interactive queue or fall back to a similar name.
+        if (pending) return json(409, { code: 'busy' })
+        return serial(async () => {
+          const client = opts.createClient('watch')
+          const target = anchor.channel ? { channel: anchor.chat } : anchor.chat
+          const read = await client.readChat(target, { limit: Math.min(maxLimit, 12), exact: true })
+          if (!read.complete || !sameChat(anchor.chat, read.chat)) {
+            throw new KakaoDesktopError('Unverified reply observation.', 'task_failed')
+          }
+          inbox.mergeMessages(read.chat, read.messages, { channel: anchor.channel })
+          return json(200, { data: inbox.receipt(chat, anchor.id) })
+        }).catch((error: unknown) => {
+          if (error instanceof KakaoDesktopError) return json(ERROR_STATUS[error.code] ?? 502, { code: error.code })
+          return json(500, { code: 'observation_failed' })
+        })
+      }
       if (path === '/ledger' && body.query !== undefined) {
         const query = body.query
         if (
@@ -308,8 +350,8 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         const result = await serial(async () => {
           const client = opts.createClient()
           const data = await client.createGroupChat(members, text, { dryRun })
-          if (data.sent) recordSent(data.chat, text)
-          return { data, usage: client.usage }
+          const receipt = data.sent ? recordSent(data.chat, text) : undefined
+          return { data, receipt, usage: client.usage }
         })
         return json(result.data.sent || result.data.dry_run ? 200 : 409, result)
       }
@@ -342,8 +384,8 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         const result = await serial(async () => {
           const client = opts.createClient()
           const data = await client.sendMessage(target, text)
-          if (data.sent && !self) recordSent(data.chat, text)
-          return { data, usage: client.usage }
+          const receipt = data.sent && !self ? recordSent(data.chat, text, !!channel) : undefined
+          return { data, receipt, usage: client.usage }
         })
         // Not 5xx: HTTP clients retry those on their own, and this message may already be posted.
         return json(result.data.sent ? 200 : 409, result)
@@ -358,8 +400,11 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         const result = await serial(async () => {
           const client = opts.createClient()
           const data = await client.sendFile(target, file, { caption })
-          if (caption !== undefined && data.caption?.sent && !self) recordSent(data.chat, caption)
-          return { data, usage: client.usage }
+          const receipt =
+            data.sent && caption !== undefined && data.caption?.sent && !self
+              ? recordSent(data.chat, caption, !!channel)
+              : undefined
+          return { data, receipt, usage: client.usage }
         })
         // 409 as for /send: the file, or its caption, may be posted, so the caller must look before retrying.
         return json(result.data.sent && (result.data.caption?.sent ?? true) ? 200 : 409, result)
@@ -375,7 +420,16 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
           // The self chat holds only this account's messages, so it has no ledger.
           return self
             ? { data, ...read, usage: client.usage }
-            : { data, ...read, ...inbox.mergeMessages(read.chat, data), usage: client.usage }
+            : {
+                data,
+                ...read,
+                ...inbox.mergeMessages(
+                  read.chat,
+                  data,
+                  read.complete && goal === undefined ? { channel: !!channel } : undefined,
+                ),
+                usage: client.usage,
+              }
         }),
       )
     } catch (error) {

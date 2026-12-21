@@ -309,6 +309,7 @@ export class KakaoTalkDesktopClient {
   private async openChat<T extends { found: boolean }>(
     chat: ChatTarget,
     task: (target: ChatTarget) => AgentTask<T>,
+    exact = false,
   ): Promise<KakaoDesktopRunResult<T> & { target: ChatTarget }> {
     if (
       isChannel(chat) &&
@@ -326,6 +327,7 @@ export class KakaoTalkDesktopClient {
     if (typeof chat !== 'string') {
       throw new KakaoDesktopError('Your own chat (나와의 채팅) could not be opened.', 'task_failed')
     }
+    if (exact) throw new KakaoDesktopError('The exact sent chat was not found.', 'not_found')
     const query = withoutHonorific(chat)
     const resolved = resolveName(chat, query === '' ? [] : await this.searchNames(query), 'chat or friend')
     const again = await this.run(task(resolved))
@@ -361,54 +363,61 @@ export class KakaoTalkDesktopClient {
    * first: a read that cannot get as far up as asked (a bubble taller than the chat window in the way, too few
    * steps) still returns the bubbles it read, with `complete` false, rather than failing and losing the new ones.
    */
-  async readChat(chat: ChatTarget, opts: { limit?: number; goal?: string } = {}): Promise<KakaoDesktopChatRead> {
+  async readChat(
+    chat: ChatTarget,
+    opts: { limit?: number; goal?: string; exact?: boolean } = {},
+  ): Promise<KakaoDesktopChatRead> {
     const { goal } = opts
     const limit = opts.limit ?? (goal === undefined ? 20 : GOAL_READ_CAP)
     const { result, target, succeeded } = await this.lock.withLock(() =>
-      this.openChat<z.infer<typeof chatReadParser>>(chat, (want) => ({
-        instruction: `${openStep(want)} ${goal === undefined ? fixedRead(limit) : goalRead(goal, limit)} ${CLOSE_STEP}`,
-        resultSchema: {
-          type: 'object',
-          properties: {
-            found: foundSchema,
-            chat_title: { type: 'string' },
-            is_self_chat: { type: 'boolean' },
-            is_channel: channelSchema,
-            ...(goal === undefined
-              ? {
-                  complete: {
-                    type: 'boolean',
-                    description: `true when messages holds the last ${limit} bubbles or the whole chat; false when older bubbles you were asked for are missing.`,
-                  },
-                }
-              : {
-                  stopped_because: {
-                    type: 'string',
-                    enum: [...READ_STOPS],
-                    description: 'Why you stopped scrolling up: see the task.',
-                  },
-                }),
-            messages: { type: 'array', items: readMessageSchema },
+      this.openChat<z.infer<typeof chatReadParser>>(
+        chat,
+        (want) => ({
+          instruction: `${openStep(want)} ${goal === undefined ? fixedRead(limit) : goalRead(goal, limit)} ${CLOSE_STEP}`,
+          resultSchema: {
+            type: 'object',
+            properties: {
+              found: foundSchema,
+              chat_title: { type: 'string' },
+              is_self_chat: { type: 'boolean' },
+              is_channel: channelSchema,
+              ...(goal === undefined
+                ? {
+                    complete: {
+                      type: 'boolean',
+                      description: `true when messages holds the last ${limit} bubbles or the whole chat; false when older bubbles you were asked for are missing.`,
+                    },
+                  }
+                : {
+                    stopped_because: {
+                      type: 'string',
+                      enum: [...READ_STOPS],
+                      description: 'Why you stopped scrolling up: see the task.',
+                    },
+                  }),
+              messages: { type: 'array', items: readMessageSchema },
+            },
+            required: [
+              'found',
+              'chat_title',
+              'is_self_chat',
+              'is_channel',
+              goal === undefined ? 'complete' : 'stopped_because',
+              'messages',
+            ],
+            additionalProperties: false,
           },
-          required: [
-            'found',
-            'chat_title',
-            'is_self_chat',
-            'is_channel',
-            goal === undefined ? 'complete' : 'stopped_because',
-            'messages',
-          ],
-          additionalProperties: false,
-        },
-        resultParser: chatReadParser,
-        // A finish that calls the read a failure still carries the bubbles it read.
-        partial: (r) => r.found && r.messages.length > 0,
-        readOnly: true,
-        clickNewWindows: isSelf(want),
-        // Opening the chat takes the default budget; each bubble asked for adds a step, an upper bound since a
-        // screen holds several. A fixed budget cut off a 40-bubble group read (502 step_limit).
-        maxSteps: DEFAULT_MAX_STEPS + limit,
-      })),
+          resultParser: chatReadParser,
+          // A finish that calls the read a failure still carries the bubbles it read.
+          partial: (r) => r.found && r.messages.length > 0,
+          readOnly: true,
+          clickNewWindows: isSelf(want),
+          // Opening the chat takes the default budget; each bubble asked for adds a step, an upper bound since a
+          // screen holds several. A fixed budget cut off a 40-bubble group read (502 step_limit).
+          maxSteps: DEFAULT_MAX_STEPS + limit,
+        }),
+        opts.exact,
+      ),
     )
     if (!isRequestedChat(target, result, result.chat_title)) {
       throw new KakaoDesktopError(`Opened "${result.chat_title}" instead of "${label(target)}".`, 'task_failed')

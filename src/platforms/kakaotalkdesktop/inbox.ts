@@ -1,9 +1,10 @@
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { getConfigDir } from '@/shared/utils/config-dir'
 
-import { withoutHonorific } from './names'
+import { norm as exact, sameChat, withoutHonorific } from './names'
 import type { KakaoDesktopChat, KakaoDesktopChatKind, KakaoDesktopMessage } from './types'
 
 /** A message as kept in the inbox ledger: what was read, and when it was first seen. */
@@ -44,8 +45,49 @@ interface ChatRecord {
   reported_at?: string
 }
 
+// Receipts are independent of the fuzzy chat key and of the global reported cursor.
+// Only a successfully sent bubble can create one. Losing a receipt never moves a watch to a newer send.
+interface Receipt {
+  readonly id: string
+  readonly chat: string
+  readonly channel: boolean
+  readonly sentAt: string
+  readonly fingerprint: string
+  checkedAt: string | null
+  repliedAt: string | null
+  dirty: boolean
+  gap: boolean
+}
+const fingerprint = (text: string) => createHash('sha256').update(exact(text)).digest('hex')
+const sameRoom = (r: Receipt, chat: string, channel: boolean) => sameChat(r.chat, chat) && r.channel === channel
+
+function observe(receipts: Receipt[], chat: string, channel: boolean, messages: KakaoDesktopMessage[], at: string) {
+  const locations = new Map<string, number[]>()
+  for (const [index, m] of messages.entries()) {
+    if (m.sender !== 'me' || m.truncated) continue
+    const key = fingerprint(m.text)
+    locations.set(key, [...(locations.get(key) ?? []), index])
+  }
+  for (const receipt of receipts) {
+    if (receipt.repliedAt || !sameRoom(receipt, chat, channel)) continue
+    const positions = locations.get(receipt.fingerprint)
+    receipt.dirty = false
+    const position = positions?.length === 1 ? positions[0] : undefined
+    if (position === undefined) {
+      receipt.gap = true
+      continue
+    }
+    const after = messages.slice(position + 1)
+    const incoming = after.some((m) => !!m.sender.trim() && m.sender.trim().toLowerCase() !== 'me' && !!m.text.trim())
+    receipt.gap = !incoming && after.some((m) => !m.sender.trim() || !m.text.trim())
+    if (!receipt.gap) receipt.checkedAt = at
+    if (incoming) receipt.repliedAt = at
+  }
+}
+
 interface InboxFile {
   version: 1
+  receipts: Receipt[]
   /** Keyed by chatKey; a prototype-less object, so a chat named "constructor" or "__proto__" is an ordinary key. */
   chats: Record<string, ChatRecord>
 }
@@ -214,6 +256,12 @@ export class InboxStore {
           ? row.unread > 0 && !misreadName(file, row, present)
           : row.unread > prev.unread ||
             (newClock(row.time, prev.time) && !samePreview(row.last_message, prev.last_message))
+      // A list preview only requests a verification. It cannot establish who replied.
+      if (changed || row.unread > 0) {
+        for (const receipt of file.receipts) {
+          if (!receipt.repliedAt && sameChat(receipt.chat, row.name)) receipt.dirty = true
+        }
+      }
       const rec = record(file, row.name)
       if (row.kind) rec.kind = row.kind
       rec.row = { last_message: row.last_message, time: row.time, unread: row.unread, checked_at: checkedAt }
@@ -224,7 +272,7 @@ export class InboxStore {
   }
 
   /** Adds the messages read from a chat window to its ledger. */
-  mergeMessages(chat: string, read: KakaoDesktopMessage[]): MergeResult {
+  mergeMessages(chat: string, read: KakaoDesktopMessage[], verified?: { channel: boolean }): MergeResult {
     const file = this.load()
     const rec = record(file, chat)
     const at = continuation(rec.messages, read)
@@ -232,18 +280,44 @@ export class InboxStore {
     const seenAt = this.now().toISOString()
     const added = (at === -1 ? read : read.slice(at)).map((m) => ({ ...m, seen_at: seenAt }))
     append(rec, added)
+    if (verified) observe(file.receipts, chat, verified.channel, read, seenAt)
     this.save(file)
     return { new: added, unreported: rec.messages.slice(rec.reported), gap }
   }
 
   /** Records a message this account sent, as already known to the owner. */
-  recordSent(chat: string, text: string): void {
+  recordSent(chat: string, text: string, channel = false): string {
     const file = this.load()
     const rec = record(file, chat)
     const fullyReported = rec.reported === rec.messages.length
-    append(rec, [{ sender: 'me', text, time: null, seen_at: this.now().toISOString() }])
+    const sentAt = this.now().toISOString()
+    append(rec, [{ sender: 'me', text, time: null, seen_at: sentAt }])
     if (fullyReported) rec.reported = rec.messages.length
+    const id = randomUUID()
+    file.receipts.push({
+      id,
+      chat,
+      channel,
+      fingerprint: fingerprint(text),
+      sentAt,
+      dirty: false,
+      gap: false,
+      checkedAt: null,
+      repliedAt: null,
+    })
+    file.receipts = file.receipts.slice(-KEEP)
     this.save(file)
+    return id
+  }
+
+  /** Local observation only. No message bodies, fuzzy resolution, display access or acknowledgement. */
+  receipt(chat: string, id?: string) {
+    const record = this.load()
+      .receipts.reverse()
+      .find((item) => sameChat(chat, item.chat) && (!id || item.id === id))
+    if (!record) return
+    const { fingerprint: _, ...status } = record
+    return status
   }
 
   /** Marks everything in the chat's ledger as reported to the owner. */
@@ -299,7 +373,11 @@ export class InboxStore {
     const parsed = existsSync(this.path)
       ? (JSON.parse(readFileSync(this.path, 'utf8')) as Partial<InboxFile> | null)
       : null
-    return { version: 1, chats: Object.assign(Object.create(null) as InboxFile['chats'], parsed?.chats) }
+    return {
+      version: 1,
+      receipts: parsed?.receipts ?? [],
+      chats: Object.assign(Object.create(null) as InboxFile['chats'], parsed?.chats),
+    }
   }
 
   private save(file: InboxFile): void {
