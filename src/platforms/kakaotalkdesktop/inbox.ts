@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 
 import { getConfigDir } from '@/shared/utils/config-dir'
 
+import { withoutHonorific } from './names'
 import type { KakaoDesktopChat, KakaoDesktopChatKind, KakaoDesktopMessage } from './types'
 
 /** A message as kept in the inbox ledger: what was read, and when it was first seen. */
@@ -253,6 +254,30 @@ export class InboxStore {
     rec.reported_at = this.now().toISOString()
     this.save(file)
     return { reported: rec.reported, reported_at: rec.reported_at }
+  }
+
+  /** Observed keys can collapse distinct display names. Never resolve or open a target from them. */
+  lookup(query: string, limit: number) {
+    const wanted = chatKey(query)
+    const term = withoutHonorific(wanted) || wanted
+    const matches = []
+    for (const [key, rec] of Object.entries(this.load().chats)) {
+      if (!term || !key.includes(term) || (!rec.row && !rec.messages.length)) continue
+      matches.push({
+        key,
+        kind: rec.kind ?? null,
+        row: rec.row ? { checked_at: rec.row.checked_at, unread: rec.row.unread } : null,
+        last_message_seen_at: rec.messages.at(-1)?.seen_at ?? null,
+      })
+    }
+    matches.sort((a, b) => Number(b.key === wanted) - Number(a.key === wanted) || a.key.localeCompare(b.key))
+    return {
+      source: 'observed_chat_keys',
+      live: false,
+      total: matches.length,
+      truncated: matches.length > limit,
+      matches: matches.slice(0, limit),
+    }
   }
 
   /** One chat's ledger (the last `limit` messages). Reads no screen. */
