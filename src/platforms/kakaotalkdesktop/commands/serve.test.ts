@@ -737,3 +737,51 @@ describe('serve', () => {
     }
   })
 })
+
+describe('reply observations', () => {
+  it('requires a confirmed exact receipt before screen work, and replays an observation without another read', async () => {
+    const calls: string[] = []
+    const api = createReadApi({ token: TOKEN, allowSend: true, createClient: fakeClient(calls) })
+    const send = await (await api(post('/send', { chat: '길동님', text: 'hi' }))).json()
+    const query = { chat: '홍길동', receipt: send.receipt }
+    expect((await api(post('/reply', query, 'wrong'))).status).toBe(401)
+    expect((await api(post('/reply', { chat: '길동님', receipt: query.receipt, refresh: true }))).status).toBe(404)
+    expect((await api(post('/reply', { chat: query.chat, refresh: true }))).status).toBe(400)
+    expect((await api(post('/reply', { ...query, send: true }))).status).toBe(400)
+    const before = await (await api(post('/reply', { chat: query.chat }))).json()
+    expect(before.data).toMatchObject({ id: query.receipt, checkedAt: null, repliedAt: null })
+    expect(calls).toEqual(['send:길동님:hi'])
+    const found = await (await api(post('/reply', { ...query, refresh: true }))).json()
+    expect(found.data.repliedAt).toMatch(/^\d{4}-/)
+    expect(found.data.repliedAt).toEqual(found.data.checkedAt)
+    expect(JSON.stringify(found)).not.toContain('"reply"')
+    expect(await (await api(post('/reply', { ...query, refresh: true }))).json()).toEqual(found)
+    expect(calls).toEqual(['send:길동님:hi', 'read:홍길동:12'])
+  })
+
+  it('does not queue an inspection while the display is busy or mint receipts for uncertain deliveries', async () => {
+    const busy = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const api = createReadApi({
+      token: TOKEN,
+      allowSend: true,
+      createClient: () => ({
+        ...fakeClient([])(),
+        async listChats() {
+          busy.resolve()
+          await release.promise
+          return []
+        },
+      }),
+    })
+    expect((await api(post('/send', { chat: 'unseen', text: 'hi' }))).status).toBe(409)
+    expect((await api(post('/reply', { chat: 'unseen' }))).status).toBe(404)
+    const { receipt } = await (await api(post('/send', { chat: '룸', text: 'hi' }))).json()
+    const scan = api(post('/chats', {}))
+    await busy.promise
+    expect((await api(post('/reply', { chat: '룸', receipt, refresh: true }))).status).toBe(409)
+    expect((await api(post('/reply', { chat: '룸', receipt }))).status).toBe(200)
+    release.resolve()
+    await scan
+  })
+})

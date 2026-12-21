@@ -249,3 +249,65 @@ describe('InboxStore', () => {
     })
   })
 })
+
+describe('reply receipts', () => {
+  it('keeps an exact send across a restart even when a list reader or ack has already consumed the change', () => {
+    const { inbox, tick, path } = store()
+    const id = inbox.recordSent('팀 🥇', '보낸 말\n(고지)')
+    tick()
+    inbox.updateRows([row('팀 🥇', '답변', 1)])
+    inbox.updateRows([row('팀 🥇', '답변', 1)])
+    expect(inbox.receipt('팀 🥇', id)).toMatchObject({ dirty: true, repliedAt: null })
+    expect(inbox.receipt('팀 🥈', id)).toBeUndefined()
+    const messages = [msg('me', '보낸 말 (고지)'), msg('준', '답변')]
+    inbox.mergeMessages('팀 🥈', messages, { channel: false })
+    inbox.mergeMessages('팀 🥇', messages, { channel: true })
+    inbox.mergeMessages('팀 🥇', messages)
+    expect(inbox.receipt('팀 🥇', id)?.repliedAt).toBeNull()
+    const observedAt = new Date(tick()).toISOString()
+    inbox.mergeMessages('팀 🥇', messages, { channel: false })
+    inbox.ack('팀 🥇')
+    tick()
+    const later = inbox.recordSent('팀 🥇', '다른 질문')
+    const reopened = new InboxStore(path)
+    expect(reopened.receipt('팀 🥇')?.id).toBe(later)
+    expect(reopened.receipt('팀 🥇', id)).toMatchObject({
+      id,
+      dirty: false,
+      checkedAt: observedAt,
+      repliedAt: observedAt,
+    })
+    expect(JSON.stringify(reopened.receipt('팀 🥇', id))).not.toContain('보낸 말')
+  })
+
+  it('never credits two identical confirmed sends when only one matching outgoing bubble is visible', () => {
+    const { inbox, tick } = store()
+    const first = inbox.recordSent('룸', '같은 내용')
+    tick()
+    const second = inbox.recordSent('룸', '같은 내용')
+    inbox.mergeMessages('룸', [msg('me', '같은 내용'), msg('상대방', '답장')], { channel: false })
+    for (const id of [first, second]) expect(inbox.receipt('룸', id)).toMatchObject({ gap: true, repliedAt: null })
+  })
+
+  it('distinguishes a missing or repeated anchor from a checked chat with no incoming bubble', () => {
+    const { inbox } = store()
+    const id = inbox.recordSent('룸', '문의')
+    for (const read of [
+      [msg('상대방', '이전 답변')],
+      [msg('me', '문의'), msg('', '이름 미상')],
+      [msg('me', '문의'), msg('상대방', '예전'), msg('me', '문의')],
+      [{ ...msg('me', '문의'), truncated: true as const }, msg('상대방', '답')],
+    ]) {
+      inbox.mergeMessages('룸', read, { channel: false })
+      expect(inbox.receipt('룸', id)).toMatchObject({ gap: true, checkedAt: null, repliedAt: null })
+    }
+    inbox.mergeMessages('룸', [msg('상대방', '예전'), msg('me', '문의'), msg('me', '추가')], {
+      channel: false,
+    })
+    expect(inbox.receipt('룸', id)).toMatchObject({
+      gap: false,
+      checkedAt: '2026-12-05T06:00:00.000Z',
+      repliedAt: null,
+    })
+  })
+})
