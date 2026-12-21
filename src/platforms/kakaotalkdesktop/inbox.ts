@@ -266,7 +266,7 @@ export class InboxStore {
       matches.push({
         key,
         kind: rec.kind ?? null,
-        row: rec.row ? { checked_at: rec.row.checked_at, unread: rec.row.unread } : null,
+        row_checked_at: rec.row?.checked_at ?? null,
         last_message_seen_at: rec.messages.at(-1)?.seen_at ?? null,
       })
     }

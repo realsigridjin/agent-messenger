@@ -504,9 +504,7 @@ describe('createReadApi', () => {
         source: 'observed_chat_keys',
         total: 1,
         truncated: false,
-        matches: [
-          { key: '홍길동님 모임', kind: 'group', row: { checked_at: now, unread: 2 }, last_message_seen_at: now },
-        ],
+        matches: [{ key: '홍길동님 모임', kind: 'group', row_checked_at: now, last_message_seen_at: now }],
       },
     })
     expect(await (await api(post('/ledger', { query: '없는이름' }))).json()).toMatchObject({
@@ -524,7 +522,9 @@ describe('createReadApi', () => {
     const api = createReadApi({ token: TOKEN, inbox, createClient: fakeClient([]) })
     const res = await api(post('/ledger', { query: '길동', limit: 1 }))
     const body = await res.json()
-    expect(body).toMatchObject({ data: { total: 2, truncated: true, matches: [{ key: '길동', row: null }] } })
+    expect(body).toMatchObject({
+      data: { total: 2, truncated: true, matches: [{ key: '길동', row_checked_at: null }] },
+    })
     expect(body.data.matches).toHaveLength(1)
     expect(JSON.stringify(body)).not.toContain('sensitive')
     expect((await api(post('/ledger', { query: '길동' }, 'bad'))).status).toBe(401)

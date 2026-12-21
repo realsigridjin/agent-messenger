@@ -191,8 +191,8 @@ With a `goal` (one line of up to 300 characters: what the caller needs to know) 
 
 Use `POST /ledger` with `{"query":"길동님","limit":10}` to find observed chat keys by partial name while the desktop is busy.
 This reads the local inbox and returns `live:false`, the total match count, a truncation flag, and up to the limit of matching keys.
-Each match has a kind when known, the unread count with the time the row was checked, and the time the last stored message was first seen.
-It omits message bodies. An old row says nothing about new arrivals. No match means only that the ledger has no matching observations.
+Each match has a kind when known, the time the row was checked, and the time the last stored message was first seen.
+It omits both unread counts and message bodies. An old row says nothing about new arrivals. No match means only that the ledger has no matching observations.
 Treat keys as hints. Similar display names can share a key. Verify the intended chat independently before opening it or sending anything.
 
 **`POST /ledger`** with `chat` and `limit` (default 50, cut to 50) returns what is stored for one chat without reading the screen: `{"data": {"chat", "kind", "row", "messages", "reported", "reported_at"}}`. `row` is the chat's last list row (`last_message`, `time`, `unread`, `checked_at`). `messages` are the last `limit` stored messages, each with `seen_at`. `reported` is how many of those returned messages were already acknowledged, and `reported_at` is when. A chat the ledger has never seen gives `kind: null`, `row: null`, `messages: []`, `reported: 0`, `reported_at: null`. There's no `usage`.
