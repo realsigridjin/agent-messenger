@@ -280,6 +280,15 @@ describe('reply receipts', () => {
     expect(JSON.stringify(reopened.receipt('팀 🥇', id))).not.toContain('보낸 말')
   })
 
+  it('never credits two identical confirmed sends when only one matching outgoing bubble is visible', () => {
+    const { inbox, tick } = store()
+    const first = inbox.recordSent('룸', '같은 내용')
+    tick()
+    const second = inbox.recordSent('룸', '같은 내용')
+    inbox.mergeMessages('룸', [msg('me', '같은 내용'), msg('상대방', '답장')], { channel: false })
+    for (const id of [first, second]) expect(inbox.receipt('룸', id)).toMatchObject({ gap: true, repliedAt: null })
+  })
+
   it('distinguishes a missing or repeated anchor from a checked chat with no incoming bubble', () => {
     const { inbox } = store()
     const id = inbox.recordSent('룸', '문의')

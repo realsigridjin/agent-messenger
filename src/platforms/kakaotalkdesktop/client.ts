@@ -193,7 +193,7 @@ function isRequestedChat(
   windowTitle: string,
 ): boolean {
   if (isSelf(chat)) return seen.is_self_chat && sameChat(seen.chat_title, windowTitle)
-  if (isChannel(chat) && seen.is_channel !== true) return false
+  if (isChannel(chat) ? seen.is_channel !== true : seen.is_channel === true) return false
   return !seen.is_self_chat && sameChat(label(chat), windowTitle) && sameChat(label(chat), seen.chat_title)
 }
 
@@ -426,7 +426,10 @@ export class KakaoTalkDesktopClient {
       .slice(-limit)
       .map(({ truncated, ...m }): KakaoDesktopMessage => (truncated ? { ...m, truncated: true } : m))
     const read = { chat: typeof target === 'string' ? target : result.chat_title, ...requestedOf(chat) }
-    if (goal === undefined) return { ...read, complete: succeeded && result.complete !== false, messages }
+    if (goal === undefined) {
+      const route = isSelf(target) || result.is_channel === isChannel(target)
+      return { ...read, complete: succeeded && result.complete === true && route, messages }
+    }
     // A failed finish, or one that names no reason, is a read that was cut off: never a complete one.
     const stopped_because = succeeded ? (result.stopped_because ?? 'blocked') : 'blocked'
     return {

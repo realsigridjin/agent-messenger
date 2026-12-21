@@ -53,6 +53,7 @@ interface Receipt {
   readonly channel: boolean
   readonly sentAt: string
   readonly fingerprint: string
+  readonly repeated: boolean
   checkedAt: string | null
   repliedAt: string | null
   dirty: boolean
@@ -73,7 +74,13 @@ function observe(receipts: Receipt[], chat: string, channel: boolean, messages: 
     const positions = locations.get(receipt.fingerprint)
     receipt.dirty = false
     const position = positions?.length === 1 ? positions[0] : undefined
-    if (position === undefined) {
+    const duplicate =
+      receipt.repeated ||
+      receipts.some(
+        (other) =>
+          other.id !== receipt.id && sameRoom(other, chat, channel) && other.fingerprint === receipt.fingerprint,
+      )
+    if (position === undefined || duplicate) {
       receipt.gap = true
       continue
     }
@@ -294,11 +301,14 @@ export class InboxStore {
     append(rec, [{ sender: 'me', text, time: null, seen_at: sentAt }])
     if (fullyReported) rec.reported = rec.messages.length
     const id = randomUUID()
+    const hash = fingerprint(text)
+    const repeated = file.receipts.some((item) => sameRoom(item, chat, channel) && item.fingerprint === hash)
     file.receipts.push({
       id,
       chat,
       channel,
-      fingerprint: fingerprint(text),
+      fingerprint: hash,
+      repeated,
       sentAt,
       dirty: false,
       gap: false,
@@ -316,7 +326,7 @@ export class InboxStore {
       .receipts.reverse()
       .find((item) => sameChat(chat, item.chat) && (!id || item.id === id))
     if (!record) return
-    const { fingerprint: _, ...status } = record
+    const { fingerprint: _, repeated: _repeated, ...status } = record
     return status
   }
 

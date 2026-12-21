@@ -820,6 +820,7 @@ describe('KakaoTalkDesktopClient', () => {
       found: true,
       chat_title: CHAT,
       is_self_chat: false,
+      is_channel: false,
       messages: [
         { sender: CHAT, text: '안녕하세요', time: null },
         { sender: CHAT, text: '새 메시지', time: null },
@@ -867,6 +868,18 @@ describe('KakaoTalkDesktopClient', () => {
       ])
     })
 
+    it('requires explicit completion and route evidence, and rejects a channel sharing the exact title', async () => {
+      const other = setup([finish(read({ complete: true, is_channel: true }))])
+      await expect(other.client.readChat(CHAT, { exact: true })).rejects.toMatchObject({ code: 'task_failed' })
+      for (const observation of [
+        { complete: undefined, is_channel: false },
+        { complete: true, is_channel: undefined },
+      ]) {
+        const { client } = setup([finish(read(observation))])
+        expect((await client.readChat(CHAT)).complete).toBe(false)
+      }
+    })
+
     it('is complete when the model read everything it was asked for', async () => {
       const { client } = setup([finish(read({ complete: true }))])
       expect(await client.readChat(CHAT)).toMatchObject({ complete: true })
@@ -897,6 +910,7 @@ describe('KakaoTalkDesktopClient', () => {
       found: true,
       chat_title: CHAT,
       is_self_chat: false,
+      is_channel: false,
       messages: [
         { sender: CHAT, text: '안녕하세요', time: null },
         { sender: CHAT, text: '새 메시지', time: null },
@@ -1165,7 +1179,8 @@ describe('KakaoTalkDesktopClient', () => {
   })
 
   describe('a name not found as written', () => {
-    const readAs = (title: string) => finish({ found: true, chat_title: title, is_self_chat: false, messages: [] })
+    const readAs = (title: string) =>
+      finish({ found: true, chat_title: title, is_self_chat: false, is_channel: false, complete: true, messages: [] })
     const readMissing = finish({ found: false, chat_title: '', is_self_chat: false, messages: [] })
     const openMissing = finish({
       found: false,
@@ -1272,7 +1287,7 @@ describe('KakaoTalkDesktopClient', () => {
   })
 
   it('reads 나와의 채팅 only when the model verified the self chat', async () => {
-    const self = setup([finish({ found: true, chat_title: PROFILE, is_self_chat: true, messages: [] })])
+    const self = setup([finish({ found: true, chat_title: PROFILE, is_self_chat: true, complete: true, messages: [] })])
     expect(await self.client.readChat(SELF_CHAT)).toEqual({ chat: PROFILE, complete: true, messages: [] })
     const other = setup([finish({ found: true, chat_title: PROFILE, is_self_chat: false, messages: [] })])
     await expect(other.client.readChat(SELF_CHAT)).rejects.toMatchObject({ code: 'task_failed' })

@@ -760,14 +760,28 @@ describe('reply observations', () => {
   })
 
   it('does not queue an inspection while the display is busy or mint receipts for uncertain deliveries', async () => {
-    const api = createReadApi({ token: TOKEN, allowSend: true, createClient: fakeClient([], 50) })
+    const busy = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const api = createReadApi({
+      token: TOKEN,
+      allowSend: true,
+      createClient: () => ({
+        ...fakeClient([])(),
+        async listChats() {
+          busy.resolve()
+          await release.promise
+          return []
+        },
+      }),
+    })
     expect((await api(post('/send', { chat: 'unseen', text: 'hi' }))).status).toBe(409)
     expect((await api(post('/reply', { chat: 'unseen' }))).status).toBe(404)
     const { receipt } = await (await api(post('/send', { chat: '룸', text: 'hi' }))).json()
     const scan = api(post('/chats', {}))
-    await Bun.sleep(5)
+    await busy.promise
     expect((await api(post('/reply', { chat: '룸', receipt, refresh: true }))).status).toBe(409)
     expect((await api(post('/reply', { chat: '룸', receipt }))).status).toBe(200)
+    release.resolve()
     await scan
   })
 })
