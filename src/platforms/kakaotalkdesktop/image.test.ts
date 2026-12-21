@@ -37,6 +37,15 @@ describe('scaleScreenshot / toScreen', () => {
     expect(toScreen([640, 360], shot.scale, { width: 1920, height: 1080 })).toEqual([960, 540])
   })
 
+  it('passes the 1280x1024 container screen through unscaled, so model and screen pixels are the same', () => {
+    const png = solidPng(1280, 1024)
+    const shot = scaleScreenshot(png)
+    expect(shot.scale).toBe(1)
+    expect(shot.png).toBe(png)
+    expect([shot.width, shot.height]).toEqual([1280, 1024])
+    expect(toScreen([1279, 1023], shot.scale, { width: 1280, height: 1024 })).toEqual([1279, 1023])
+  })
+
   it('clamps coordinates to the screen', () => {
     expect(toScreen([5000, -3], 0.5, { width: 1920, height: 1080 })).toEqual([1919, 0])
   })

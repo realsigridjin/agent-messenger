@@ -45,6 +45,18 @@ echo "kakaotalk-desktop: $KAKAO"
 # whatever Wine started above (the installer may have launched KakaoTalk).
 wine reg add 'HKCU\Software\Wine\Explorer' /v ShowSystray /t REG_DWORD /d 0 /f >/dev/null 2>&1 ||
   echo "kakaotalk-desktop: could not set ShowSystray=0; the Wine tray window may appear and be taken for a chat window" >&2
+
+# The reading model misread short bubbles at 96 DPI (12px glyphs: ㄱㄱ as ㅋㅋ, 서울 as 서쿨). KakaoTalk scales its
+# whole UI with the Windows DPI, but only in steps it knows: 120 (125%) is ignored, 144 (150%) is the largest step
+# (192 looks the same), and a window that would not fit the screen at 150% is drawn smaller (a 640px-tall window
+# needs 960px, so the screen is 1280x1024; at 1280x800 it came out ~130%). Set on every start, before KakaoTalk runs.
+KAKAOTALK_DESKTOP_DPI="${KAKAOTALK_DESKTOP_DPI:-144}"
+if ! [[ "$KAKAOTALK_DESKTOP_DPI" =~ ^[0-9]+$ ]] || [ "$KAKAOTALK_DESKTOP_DPI" -lt 96 ]; then
+  echo "kakaotalk-desktop: KAKAOTALK_DESKTOP_DPI=$KAKAOTALK_DESKTOP_DPI is not a whole number >= 96; using 96" >&2
+  KAKAOTALK_DESKTOP_DPI=96
+fi
+wine reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD /d "$KAKAOTALK_DESKTOP_DPI" /f >/dev/null 2>&1 ||
+  echo "kakaotalk-desktop: could not set LogPixels=$KAKAOTALK_DESKTOP_DPI; KakaoTalk text stays at the default size" >&2
 wineserver -k >/dev/null 2>&1 || true
 wineserver -w >/dev/null 2>&1 || true
 
@@ -77,7 +89,9 @@ fi
 SCREEN_W="${SCREEN_GEOMETRY%%x*}"
 SCREEN_H="${SCREEN_GEOMETRY#*x}"
 SCREEN_H="${SCREEN_H%%x*}"
-MAIN_W=$((SCREEN_W < 800 ? SCREEN_W : 760))
+# 760px at 96 DPI, as wide in KakaoTalk's own units at any DPI (1140px at 144).
+MAIN_W=$((760 * KAKAOTALK_DESKTOP_DPI / 96))
+MAIN_W=$((SCREEN_W < MAIN_W + 40 ? SCREEN_W : MAIN_W))
 MAIN_H=$((SCREEN_H - 20))
 main_window() { xdotool search --onlyvisible --name '^(카카오톡|KakaoTalk)$' 2>/dev/null | head -n1 || true; }
 
