@@ -55,6 +55,8 @@ if ! [[ "$KAKAOTALK_DESKTOP_DPI" =~ ^[0-9]+$ ]] || [ "$KAKAOTALK_DESKTOP_DPI" -l
   echo "kakaotalk-desktop: KAKAOTALK_DESKTOP_DPI=$KAKAOTALK_DESKTOP_DPI is not a whole number >= 96; using 96" >&2
   KAKAOTALK_DESKTOP_DPI=96
 fi
+# The agent scales its click regions by this (controller.ts uiScale).
+export KAKAOTALK_DESKTOP_DPI
 wine reg add 'HKCU\Control Panel\Desktop' /v LogPixels /t REG_DWORD /d "$KAKAOTALK_DESKTOP_DPI" /f >/dev/null 2>&1 ||
   echo "kakaotalk-desktop: could not set LogPixels=$KAKAOTALK_DESKTOP_DPI; KakaoTalk text stays at the default size" >&2
 wineserver -k >/dev/null 2>&1 || true

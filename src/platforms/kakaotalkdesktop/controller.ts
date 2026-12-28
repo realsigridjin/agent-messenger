@@ -17,6 +17,16 @@ export interface DesktopWindow {
   y: number
   width: number
   height: number
+  /** How much larger than its 100% layout KakaoTalk draws the window (1.5 at 144 DPI); 1 when absent. */
+  uiScale?: number
+}
+
+/**
+ * KakaoTalk's drawing scale at the DPI the container's entrypoint set. It knows two steps: 150% from
+ * 144 DPI up, and 100% below that (120 DPI is ignored).
+ */
+export function uiScale(env: NodeJS.ProcessEnv): number {
+  return Number(env.KAKAOTALK_DESKTOP_DPI) >= 144 ? 1.5 : 1
 }
 
 export const sameWindow = (before: DesktopWindow, now: DesktopWindow | null) =>
@@ -463,7 +473,15 @@ export class X11Controller implements DesktopController {
     const name = (await this.xdotool(['getwindowname', id])).toString('utf8').replace(/\n$/, '')
     const geometry = (await this.xdotool(['getwindowgeometry', '--shell', id])).toString('utf8')
     const field = (key: string) => Number(new RegExp(`^${key}=(-?\\d+)$`, 'm').exec(geometry)?.[1] ?? Number.NaN)
-    return { id, name, x: field('X'), y: field('Y'), width: field('WIDTH'), height: field('HEIGHT') }
+    return {
+      id,
+      name,
+      x: field('X'),
+      y: field('Y'),
+      width: field('WIDTH'),
+      height: field('HEIGHT'),
+      uiScale: uiScale(this.env),
+    }
   }
 }
 

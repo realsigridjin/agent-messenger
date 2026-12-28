@@ -160,8 +160,10 @@ const MAIN_WINDOW_MIN_HEIGHT_PX = 400
 /*
  * Read-only click regions, in pixels from the edges of a window's frame. Under Wine the X
  * server sees KakaoTalk's windows but none of the controls it draws inside them, so a click
- * is placed by where it lands in its window, after KakaoTalk's layout.
+ * is placed by where it lands in its window, after KakaoTalk's layout. The sizes are KakaoTalk's
+ * own at 100%; every use goes through `px`, because the app draws all of them larger at a higher DPI.
  */
+const px = (win: DesktopWindow, size: number) => size * (win.uiScale ?? 1)
 /** Height of a window's title bar, where its close button is. */
 const TITLE_BAR_PX = 40
 /** Main window: the left rail with the Friends and Chats tabs. */
@@ -184,6 +186,8 @@ const RIGHT_EDGE_PX = 44
 const BOTTOM_ROW_PX = 48
 const TOOLBAR_PX = 220
 const SEND_BUTTON_PX = 120
+/** Edit window (the friend picker): the strip under its list, with the confirm and cancel buttons. */
+const EDIT_WINDOW_FOOT_PX = 78
 /** Chat window: the header under the title bar, with the call and menu buttons at its right end. */
 const HEADER_PX = 110
 const HEADER_BUTTONS_PX = 160
@@ -209,20 +213,20 @@ const READ_ONLY_REFUSED = new Set([
 ])
 
 export function isMainWindow(win: DesktopWindow): boolean {
-  return MAIN_WINDOW_TITLES.has(win.name.trim()) && win.height >= MAIN_WINDOW_MIN_HEIGHT_PX
+  return MAIN_WINDOW_TITLES.has(win.name.trim()) && win.height >= px(win, MAIN_WINDOW_MIN_HEIGHT_PX)
 }
 
 export function onTitleBar(win: DesktopWindow, x: number, y: number): boolean {
-  return x >= win.x && x < win.x + win.width && y >= win.y && y < win.y + TITLE_BAR_PX
+  return x >= win.x && x < win.x + win.width && y >= win.y && y < win.y + px(win, TITLE_BAR_PX)
 }
 
 export function onMainToolbar(win: DesktopWindow, x: number, y: number): boolean {
   return (
     isMainWindow(win) &&
-    x >= win.x + RAIL_PX &&
+    x >= win.x + px(win, RAIL_PX) &&
     x < win.x + win.width &&
-    y >= win.y + TITLE_BAR_PX &&
-    y < win.y + SEARCH_ROW_TOP_PX
+    y >= win.y + px(win, TITLE_BAR_PX) &&
+    y < win.y + px(win, SEARCH_ROW_TOP_PX)
   )
 }
 
@@ -310,8 +314,8 @@ export class ComputerAgent {
     if (
       chat === null ||
       isMainWindow(chat) ||
-      at[1] - chat.y < HEADER_PX ||
-      chat.y + chat.height - at[1] < COMPOSER_PX
+      at[1] - chat.y < px(chat, HEADER_PX) ||
+      chat.y + chat.height - at[1] < px(chat, COMPOSER_PX)
     ) {
       throw new KakaoDesktopError(
         'save_photo: the middle of that region is not in the message history of a chat window.',
@@ -716,8 +720,8 @@ export class ComputerAgent {
     const fromRight = win.x + win.width - at[0]
     const fromBottom = win.y + win.height - at[1]
     if (editWindow !== null && win.id === editWindow && !isMainWindow(win)) {
-      if (fromTop < TITLE_BAR_PX) return null
-      if (fromBottom < BOTTOM_ROW_PX) {
+      if (fromTop < px(win, TITLE_BAR_PX)) return null
+      if (fromBottom < px(win, EDIT_WINDOW_FOOT_PX)) {
         throw refused(
           `the bottom row of "${win.name}" holds its confirm and cancel buttons, which are not for this task`,
         )
@@ -725,33 +729,36 @@ export class ComputerAgent {
       return 'edit'
     }
     if (isMainWindow(win)) {
-      if (fromTop < TITLE_BAR_PX)
+      if (fromTop < px(win, TITLE_BAR_PX))
         throw refused("the main window's title bar holds its close button, which hides KakaoTalk")
-      if (fromLeft < RAIL_PX) {
-        if (fromBottom < RAIL_FOOT_PX)
+      if (fromLeft < px(win, RAIL_PX)) {
+        if (fromBottom < px(win, RAIL_FOOT_PX))
           throw refused('the foot of the left rail holds the notification switch and settings')
         return null
       }
-      const inSearchRow = fromTop >= SEARCH_ROW_TOP_PX && fromTop < SEARCH_ROW_BOTTOM_PX
-      if (fromRight < RIGHT_EDGE_PX && !inSearchRow) {
+      const inSearchRow = fromTop >= px(win, SEARCH_ROW_TOP_PX) && fromTop < px(win, SEARCH_ROW_BOTTOM_PX)
+      if (fromRight < px(win, RIGHT_EDGE_PX) && !inSearchRow) {
         throw refused(
           "the main window's right edge holds the add-friend and new-chat buttons and the chat rows' buttons",
         )
       }
       return inSearchRow ? 'search' : null
     }
-    if (fromTop < TITLE_BAR_PX) return null
+    if (fromTop < px(win, TITLE_BAR_PX)) return null
     if (openedBefore === null || openedBefore.has(win.id)) {
       throw refused(
         `the click lands inside "${win.name}" below its title bar, where its message box and Send button are`,
       )
     }
-    if (fromBottom < BOTTOM_ROW_PX && (fromLeft < TOOLBAR_PX || fromRight < SEND_BUTTON_PX)) {
+    if (
+      fromBottom < px(win, BOTTOM_ROW_PX) &&
+      (fromLeft < px(win, TOOLBAR_PX) || fromRight < px(win, SEND_BUTTON_PX))
+    ) {
       throw refused(
         `the click lands on the bottom row of "${win.name}", where a chat window's toolbar and Send button are`,
       )
     }
-    if (fromTop < HEADER_PX && fromRight < HEADER_BUTTONS_PX) {
+    if (fromTop < px(win, HEADER_PX) && fromRight < px(win, HEADER_BUTTONS_PX)) {
       throw refused(`the click lands on the header buttons of "${win.name}", where a chat window's call and menu are`)
     }
     return null
