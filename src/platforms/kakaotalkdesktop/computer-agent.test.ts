@@ -7,7 +7,16 @@ import { z } from 'zod'
 
 import { ComputerAgent, type AgentTask } from './computer-agent'
 import { ActionPacer } from './pacing'
-import { FakeDesktop, MAIN_WINDOW, noSleep, reply, ScriptedClient, toolUse, ViewerDesktop } from './test-helpers'
+import {
+  FakeDesktop,
+  MAIN_WINDOW,
+  noSleep,
+  reply,
+  ScriptedClient,
+  solidPng,
+  toolUse,
+  ViewerDesktop,
+} from './test-helpers'
 import { KakaoDesktopError } from './types'
 
 const pacer = () => new ActionPacer({ minActionGapMs: 0, jitterMs: 0 }, noSleep)
@@ -321,6 +330,31 @@ describe('ComputerAgent', () => {
       { op: 'click', args: [450, 600, 'left', 1, undefined] },
       { op: 'click', args: [1400, 90, 'left', 1, undefined] },
     ])
+  })
+
+  it('scales its click regions with a KakaoTalk drawn at 150%', async () => {
+    // The windows and points of the 1280x1024 container screen.
+    const main = { ...MAIN_WINDOW, x: 70, y: 10, width: 1140, height: 1004, uiScale: 1.5 }
+    const picker = { id: '7', name: '', x: 362, y: 62, width: 555, height: 900, uiScale: 1.5 }
+    const attempt = async (windows: (typeof picker)[], coordinate: number[], editWindow?: string) => {
+      const desktop = new FakeDesktop([solidPng(1280, 1024)])
+      desktop.windows = windows
+      desktop.active = [windows[0]!]
+      const client = new ScriptedClient([
+        reply([toolUse('left_click', { coordinate })]),
+        reply([toolUse('type', { text: '길동' })]),
+        reply([toolUse('finish', { success: true, note: '', result: { value: 'ok' } }, null)]),
+      ])
+      await new ComputerAgent(client, desktop, { pacer: pacer(), sleep: noSleep }).run({ ...task(true), editWindow })
+      return desktop.calls.filter((c) => c.op !== 'screenshot').map((c) => c.op)
+    }
+    expect(await attempt([main], [600, 165])).toEqual(['click', 'typeText']) // the search field
+    expect(await attempt([main], [600, 110])).toEqual(['click']) // the header above it takes no typing
+    expect(await attempt([main], [118, 809])).toEqual([]) // settings at the rail's foot
+    expect(await attempt([main], [1160, 95])).toEqual([]) // the new chat button
+    expect(await attempt([picker, main], [650, 222], '7')).toEqual(['click', 'typeText']) // its search field
+    expect(await attempt([picker, main], [866, 824], '7')).toEqual(['click', 'typeText']) // the last checkbox
+    for (const y of [880, 902, 928]) expect(await attempt([picker, main], [694, y], '7')).toEqual([]) // 확인
   })
 
   it('accepts finish only in a turn of its own, so a failed action cannot be overridden', async () => {

@@ -6,6 +6,7 @@ import {
   parseWindowIds,
   topLevelWindows,
   splitModifiers,
+  uiScale,
   X11Controller,
   type Exec,
   type ExecOptions,
@@ -206,7 +207,7 @@ describe('X11Controller', () => {
       ':1',
       x11(() => pointer.shift()!),
     )
-    const main = { id: '12582916', name: '카카오톡', x: 443, y: 58, width: 394, height: 664 }
+    const main = { id: '12582916', name: '카카오톡', x: 443, y: 58, width: 394, height: 664, uiScale: 1 }
     expect(await desktop.windowAt(500, 400)).toEqual(main)
     expect(await desktop.windowAt(500, 70)).toEqual(main)
     expect(await desktop.windowAt(500, 400)).toEqual(main)
@@ -231,7 +232,7 @@ describe('X11Controller', () => {
   })
 
   it('names the focused window as windowAt does, when focus is on a child window, the frame or the client', async () => {
-    const main = { id: '12582916', name: '카카오톡', x: 443, y: 58, width: 394, height: 664 }
+    const main = { id: '12582916', name: '카카오톡', x: 443, y: 58, width: 394, height: 664, uiScale: 1 }
     for (const focused of ['12582928', '2097185', '12582916']) {
       const desktop = new X11Controller(
         ':1',
@@ -293,7 +294,15 @@ describe('X11Controller', () => {
     }
     const lowered: [string, string][] = []
     const desktop = new X11Controller(':1', exec, (display, id) => lowered.push([display, id]))
-    await desktop.lowerPopupsAbove({ id: '12582916', name: '카카오톡', x: 443, y: 58, width: 394, height: 664 })
+    await desktop.lowerPopupsAbove({
+      id: '12582916',
+      name: '카카오톡',
+      x: 443,
+      y: 58,
+      width: 394,
+      height: 664,
+      uiScale: 1,
+    })
     expect(lowered).toEqual([[':1', '14680065']])
   })
 
@@ -375,5 +384,12 @@ describe('execFile', () => {
 
   it('kills a hung command and rejects at the timeout', async () => {
     await expect(execFile('sleep', ['30'], { timeoutMs: 100 })).rejects.toMatchObject({ code: 'action_failed' })
+  })
+})
+
+describe('uiScale', () => {
+  it('follows the two sizes KakaoTalk draws', () => {
+    const at = (KAKAOTALK_DESKTOP_DPI?: string) => uiScale({ KAKAOTALK_DESKTOP_DPI })
+    expect([at(), at('96'), at('120'), at('144'), at('192')]).toEqual([1, 1, 1, 1.5, 1.5])
   })
 })
