@@ -95,12 +95,17 @@ SCREEN_H="${SCREEN_H%%x*}"
 MAIN_W=$((760 * KAKAOTALK_DESKTOP_DPI / 96))
 MAIN_W=$((SCREEN_W < MAIN_W + 40 ? SCREEN_W : MAIN_W))
 MAIN_H=$((SCREEN_H - 20))
+# KakaoTalk.exe renames its main thread, so the process name the kernel reports (comm, what `pgrep -x` compares) is
+# "WinMain" once it runs. Looking for that name found nothing and started KakaoTalk again on every pass: each start
+# took focus from the chat the agent was typing into, and the checks on the main window below never ran. The command
+# line keeps the path of the program.
+kakao_pid() { pgrep -f '/KakaoTalk\.exe( |$)' | head -n1 || true; }
 main_window() { xdotool search --onlyvisible --name '^(카카오톡|KakaoTalk)$' 2>/dev/null | head -n1 || true; }
 
 # The installer may have started KakaoTalk already; keep exactly one instance up.
 themida_reported=0
 while true; do
-  pid="$(pgrep -x 'KakaoTalk.exe' | head -n1 || true)"
+  pid="$(kakao_pid)"
   if [ -z "$pid" ]; then
     wine "$KAKAO" >/dev/null 2>&1 &
   elif ! xdotool search --name '^Themida$' >/dev/null 2>&1; then
