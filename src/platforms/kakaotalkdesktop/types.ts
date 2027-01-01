@@ -42,7 +42,7 @@ export class KakaoDesktopError extends Error {
   /** With `step_limit`: the budget, the steps used and the screen at the end. */
   details?: StepLimitDetails
   /** Set only by a stage which cannot have typed a draft or submitted anything. */
-  beforeSubmission?: 'open_chat'
+  beforeSubmission?: 'open_chat' | 'edit'
 
   constructor(
     message: string,
@@ -66,7 +66,7 @@ export class KakaoDesktopError extends Error {
     resetAt?: string
     details?: StepLimitDetails
     delivery?: 'not_attempted'
-    stage?: 'open_chat'
+    stage?: 'open_chat' | 'edit'
   } {
     return {
       error: this.message,
@@ -167,6 +167,24 @@ export interface KakaoDesktopSendResult {
    * Set when `sent` is false. Enter was pressed, so the message may have been posted:
    * check the chat before retrying.
    */
+  unconfirmed?: string
+}
+
+/** What editing a sent message did (see KakaoTalkDesktopClient.editMessage). */
+export interface KakaoDesktopEditResult {
+  /** The title of the chat window that holds the message. */
+  chat: string
+  /** The chat name as given; absent for your own chat. */
+  requested?: string
+  /** The whole message before and after, as read from KakaoTalk's edit field. */
+  before: string
+  text: string
+  /** How many occurrences were replaced. */
+  replaced: number
+  /** True only when the changed bubble was seen afterwards. */
+  edited: boolean
+  observed: string | null
+  /** Set when `edited` is false: the edit was submitted, so the message may be changed; look before retrying. */
   unconfirmed?: string
 }
 

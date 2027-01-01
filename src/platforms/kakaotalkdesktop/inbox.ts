@@ -171,6 +171,15 @@ export function samePreview(a: string | null, b: string | null): boolean {
   return misreadWithin(whole, part) <= Math.floor(part.length / 8)
 }
 
+/**
+ * The bubble or draft read shows the text sent: misread a little, or cut off but not short. Text of
+ * only emoji or punctuation has no letters to compare loosely, so it must be read exactly.
+ */
+export function sameText(sent: string, read: string): boolean {
+  if (loose(sent) === '') return exact(sent) !== '' && exact(read) === exact(sent)
+  return samePreview(sent, read) && loose(read).length >= Math.min(loose(sent).length, 10)
+}
+
 const CLOCK = /(오전|오후|AM|PM)?\s*(\d{1,2}):(\d{2})\s*(AM|PM)?/i
 
 /**
@@ -318,6 +327,18 @@ export class InboxStore {
     file.receipts = file.receipts.slice(-KEEP)
     this.save(file)
     return id
+  }
+
+  /** Puts an edited message's new text in place of the old one, so the next read does not take it for a new message. */
+  recordEdit(chat: string, before: string, text: string): void {
+    const file = this.load()
+    const held = file.chats[chatKey(chat)]?.messages.filter((m) => m.sender === 'me' && sameText(before, m.text)).at(-1)
+    if (held) held.text = text
+    const [from, to] = [fingerprint(before), fingerprint(text)]
+    file.receipts = file.receipts.map((r) =>
+      sameRoom(r, chat, false) && r.fingerprint === from ? { ...r, fingerprint: to } : r,
+    )
+    this.save(file)
   }
 
   /** Local observation only. No message bodies, fuzzy resolution, display access or acknowledgement. */

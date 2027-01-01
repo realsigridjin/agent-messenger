@@ -34,6 +34,7 @@ type ClientFactory = (
   | 'chatPhotos'
   | 'sendMessage'
   | 'sendFile'
+  | 'editMessage'
   | 'createGroupChat'
   | 'usage'
 >
@@ -65,6 +66,7 @@ const ENDPOINTS = [
   'POST /ack',
   'POST /send (when enabled)',
   'POST /send-file (when enabled)',
+  'POST /edit (when enabled)',
   'POST /group (a dry run always; creating when sending is enabled)',
 ]
 const PATHS = [
@@ -78,6 +80,7 @@ const PATHS = [
   '/ack',
   '/send',
   '/send-file',
+  '/edit',
   '/group',
 ]
 /** Most photos one POST /photos returns. */
@@ -151,6 +154,7 @@ function authorized(header: string | null, token: string): boolean {
  *   POST /ack      {chat}                    everything stored for the chat counts as reported
  *   POST /send     {chat|channel|self, text} one message (only with allowSend); self: true = 나와의 채팅
  *   POST /send-file {chat|channel|self, filename, data_base64, caption?}  one image or PDF, then the caption (allowSend)
+ *   POST /edit     {chat|self, find, replace, message?} replaces find in the one own message holding it (allowSend)
  *   POST /group    {members, text?, dryRun?} a new group chat and its first message (allowSend), or a dry run
  */
 export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<Response> {
@@ -222,7 +226,7 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
     if (req.method !== 'POST' || !PATHS.includes(path)) {
       return json(404, { error: 'not found', endpoints: ENDPOINTS })
     }
-    if ((path === '/send' || path === '/send-file') && opts.allowSend !== true) {
+    if ((path === '/send' || path === '/send-file' || path === '/edit') && opts.allowSend !== true) {
       return json(403, SEND_DISABLED)
     }
 
@@ -356,9 +360,8 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         return json(result.data.sent || result.data.dry_run ? 200 : 409, result)
       }
       const chat = typeof body.chat === 'string' ? body.chat.trim() : ''
-      // `self: true` (POST /messages, /photos, /send and /send-file) is your own chat; `chat` is always a chat name.
-      const self =
-        body.self === true && (path === '/messages' || path === '/photos' || path === '/send' || path === '/send-file')
+      // `self: true` (POST /messages, /photos, /send, /send-file and /edit) is your own chat; `chat` is always a chat name.
+      const self = body.self === true && ['/messages', '/photos', '/send', '/send-file', '/edit'].includes(path)
       if (!channel && !chat === !self)
         throw new KakaoDesktopError('Give either chat (string) or self: true.', 'invalid_option')
       const target = channel ? { channel } : self ? SELF_CHAT : chat
@@ -389,6 +392,24 @@ export function createReadApi(opts: ReadApiOptions): (req: Request) => Promise<R
         })
         // Not 5xx: HTTP clients retry those on their own, and this message may already be posted.
         return json(result.data.sent ? 200 : 409, result)
+      }
+      if (path === '/edit') {
+        const find = messageText(body.find)
+        const replace = body.replace === '' ? '' : messageText(body.replace)
+        const message = body.message === undefined ? undefined : messageText(body.message)
+        const result = await serial(async () => {
+          const client = opts.createClient()
+          const data = await client.editMessage(self ? SELF_CHAT : chat, { find, replace, message })
+          if (data.edited && !self) {
+            try {
+              inbox.recordEdit(data.chat, data.before, data.text)
+            } catch (error) {
+              process.stderr.write(`agent-kakaotalk-desktop: inbox not updated: ${(error as Error).message}\n`)
+            }
+          }
+          return { data, usage: client.usage }
+        })
+        return json(result.data.edited ? 200 : 409, result)
       }
       if (path === '/send-file') {
         const file = {
@@ -506,7 +527,7 @@ export const serveCommand = new Command('serve')
   .option('--host <host>', 'bind address', '0.0.0.0')
   .option(
     '--allow-send',
-    'enable POST /send, /send-file and /group (or KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND=true); send caps still apply',
+    'enable POST /send, /send-file, /edit and /group (or KAKAOTALK_DESKTOP_SERVE_ALLOW_SEND=true); send caps still apply',
   )
   .option('--display <display>', 'X display (default $KAKAOTALK_DESKTOP_DISPLAY or :99, never $DISPLAY)')
   .option('--model <model>', 'Claude model (default claude-haiku-5-5)')
