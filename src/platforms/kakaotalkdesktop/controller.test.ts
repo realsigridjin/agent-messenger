@@ -393,3 +393,28 @@ describe('uiScale', () => {
     expect([at(), at('96'), at('120'), at('144'), at('192')]).toEqual([1, 1, 1, 1.5, 1.5])
   })
 })
+
+describe('copyFocusedText', () => {
+  const clipboard = (copies: string | null) => {
+    let held = ''
+    const keys: string[] = []
+    const exec: Exec = async (cmd, args, opts) => {
+      if (cmd === 'xclip' && args.includes('-in')) held = String(opts?.input)
+      if (cmd === 'xdotool') keys.push(args.at(-1)!)
+      if (cmd === 'xdotool' && args.at(-1) === 'ctrl+c' && copies !== null) held = copies
+      return { code: 0, stdout: Buffer.from(cmd === 'xclip' ? held : ''), stderr: '' }
+    }
+    return { keys, desktop: new X11Controller(':1', exec) }
+  }
+
+  it('returns exactly what the field holds, and null when nothing was copied', async () => {
+    expect(await clipboard('첫 줄\n둘째 줄').desktop.copyFocusedText(async () => true)).toBe('첫 줄\n둘째 줄')
+    expect(await clipboard(null).desktop.copyFocusedText(async () => true)).toBeNull()
+  })
+
+  it('presses nothing when the field is not focused', async () => {
+    const { desktop, keys } = clipboard('x')
+    expect(await desktop.copyFocusedText(async () => false)).toBeNull()
+    expect(keys).toEqual([])
+  })
+})

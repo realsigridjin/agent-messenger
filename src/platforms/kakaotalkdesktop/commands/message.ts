@@ -65,6 +65,31 @@ async function sendAction(
   }
 }
 
+async function editAction(
+  chat: string | undefined,
+  options: CommonOptions & { self?: boolean; find: string; replace: string; message?: string; yes?: boolean },
+): Promise<void> {
+  try {
+    if ((chat === undefined) !== (options.self === true)) {
+      throw new KakaoDesktopError('Give either a chat name or --self.', 'invalid_option')
+    }
+    if (!options.yes) {
+      throw new KakaoDesktopError(
+        'Editing changes a message for everyone in the chat. Re-run with --yes after checking the chat name and text.',
+        'confirmation_required',
+      )
+    }
+    const { find, replace, message } = options
+    const client = createClient(options)
+    const result = await client.editMessage(chat ?? SELF_CHAT, { find, replace, message })
+    console.log(formatOutput(withUsage(client, result, options.verbose), options.pretty))
+    if (result.unconfirmed) warn(result.unconfirmed)
+    process.exit(result.edited ? 0 : 2)
+  } catch (error) {
+    handleError(error as Error)
+  }
+}
+
 async function sendFileAction(
   first: string | undefined,
   second: string | undefined,
@@ -147,4 +172,16 @@ export const messageCommand = new Command('message')
         .option('--caption <text>', 'text sent as its own message after the file is confirmed')
         .option('--yes', 'confirm sending from the real account'),
     ).action(sendFileAction),
+  )
+  .addCommand(
+    common(
+      new Command('edit')
+        .description('Replace text in one message you sent in the last 24 hours (rate-limited; needs --yes)')
+        .argument('[chat]', 'chat name as shown in KakaoTalk')
+        .option('--self', 'your own chat (나와의 채팅) instead of a named chat')
+        .requiredOption('--find <text>', 'text to replace, exactly as in the message (every occurrence in it)')
+        .requiredOption('--replace <text>', 'new text')
+        .option('--message <text>', 'other text of the message, when --find alone is in several')
+        .option('--yes', 'confirm editing from the real account'),
+    ).action(editAction),
   )

@@ -83,6 +83,13 @@ function fakeClient(log: string[], delay = 0) {
           : { chat, text: opts.caption, sent: false, observed: null, error: 'refused' },
       }
     },
+    async editMessage(target: ChatTarget, edit: { find: string; replace: string; message?: string }) {
+      const chat = typeof target === 'string' ? target : '(self)'
+      log.push(`edit:${chat}:${edit.find}:${edit.replace}:${edit.message ?? ''}`)
+      const base = { chat: resolve(chat), ...requested(target), replaced: 1, before: 'hi', text: 'hello' }
+      if (chat === 'unseen') return { ...base, edited: false, observed: null, unconfirmed: 'look at the chat' }
+      return { ...base, edited: true, observed: 'hello' }
+    },
     async createGroupChat(members: readonly string[], text: string, opts: { dryRun?: boolean } = {}) {
       log.push(`group:${members.join('+')}:${text}:${opts.dryRun === true ? 'dry' : 'real'}`)
       const resolved = members.map(resolve)
@@ -783,5 +790,36 @@ describe('reply observations', () => {
     expect((await api(post('/reply', { chat: '룸', receipt }))).status).toBe(200)
     release.resolve()
     await scan
+  })
+})
+
+describe('POST /edit', () => {
+  it('needs sending enabled, one chat and a text to find', async () => {
+    const log: string[] = []
+    const off = createReadApi({ token: TOKEN, createClient: fakeClient(log) })
+    expect((await off(post('/edit', { chat: 'a', find: 'x', replace: 'y' }))).status).toBe(403)
+    const api = createReadApi({ token: TOKEN, allowSend: true, createClient: fakeClient(log) })
+    for (const body of [
+      { chat: 'a', replace: 'y' },
+      { chat: 'a', find: 'x' },
+      { find: 'x', replace: 'y' },
+      { channel: 'a', find: 'x', replace: 'y' },
+      { chat: 'a', find: 'x', replace: 'y', message: '' },
+    ]) {
+      expect((await api(post('/edit', body))).status).toBe(400)
+    }
+    expect(log).toEqual([])
+  })
+
+  it('answers 200 for a confirmed edit, 409 otherwise, and keeps the ledger in step', async () => {
+    const log: string[] = []
+    const inbox = tempInbox()
+    inbox.recordSent('a', 'hi')
+    const api = createReadApi({ token: TOKEN, allowSend: true, inbox, createClient: fakeClient(log) })
+    expect((await api(post('/edit', { chat: 'a', find: 'hi', replace: 'hello', message: 'hi' }))).status).toBe(200)
+    expect(inbox.ledger('a').messages.map((m) => m.text)).toEqual(['hello'])
+    expect((await api(post('/edit', { self: true, find: 'x', replace: '' }))).status).toBe(200)
+    expect((await api(post('/edit', { chat: 'unseen', find: 'x', replace: 'y' }))).status).toBe(409)
+    expect(log).toEqual(['edit:a:hi:hello:hi', 'edit:(self):x::', 'edit:unseen:x:y:'])
   })
 })

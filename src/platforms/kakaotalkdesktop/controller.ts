@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 
 import type { LowerWindow } from './desktop-stacking'
+import { realSleep } from './pacing'
 import { KakaoDesktopError } from './types'
 
 export type MouseButton = 'left' | 'right' | 'middle'
@@ -55,6 +56,11 @@ export interface DesktopController {
   scroll(direction: ScrollDirection, amount: number, at?: [number, number], modifiers?: string): Promise<void>
   typeText(text: string): Promise<void>
   verifyFocusedText?(expected: string, anchored: () => Promise<boolean>): Promise<TextCheck>
+  /**
+   * Selects all text in the focused field and returns an exact copy of it, leaving it selected; null when
+   * `anchored` stops holding or nothing was copied, as from an empty field.
+   */
+  copyFocusedText(anchored: () => Promise<boolean>): Promise<string | null>
   /** Pastes the file at `path` (Ctrl+V) where the keyboard focus is, as a file copied in a file manager. */
   pasteFile(path: string): Promise<void>
   key(combo: string, repeat?: number): Promise<void>
@@ -343,6 +349,25 @@ export class X11Controller implements DesktopController {
     } finally {
       await write(expected)
     }
+  }
+
+  async copyFocusedText(anchored: () => Promise<boolean>): Promise<string | null> {
+    const selection = ['-selection', 'clipboard']
+    const read = async () => (await this.run('xclip', [...selection, '-out'])).toString('utf8')
+    // A fresh marker tells a copy from whatever the clipboard held before.
+    const marker = randomUUID()
+    await this.run('xclip', [...selection, '-in'], { input: marker, forks: true })
+    if ((await read()) !== marker || !(await anchored())) return null
+    await this.key('ctrl+a')
+    if (!(await anchored())) return null
+    await this.key('ctrl+c')
+    // The app takes the clipboard a moment after the key.
+    for (let i = 0; i < 10; i++) {
+      const copied = await read()
+      if (copied !== marker) return copied === '' ? null : copied
+      await realSleep(100)
+    }
+    return null
   }
 
   /**

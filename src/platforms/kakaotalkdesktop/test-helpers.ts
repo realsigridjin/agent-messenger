@@ -63,6 +63,13 @@ export class FakeDesktop implements DesktopController {
   }
   async typeText(text: string) {
     this.log('typeText', text)
+    this.field = text
+  }
+  /** What `copyFocusedText` copies; `typeText` replaces it. */
+  field: string | null = null
+  async copyFocusedText(anchored: () => Promise<boolean>) {
+    this.log('copyFocusedText')
+    return (await anchored()) ? this.field : null
   }
   async pasteFile(path: string) {
     this.log('pasteFile', path)
